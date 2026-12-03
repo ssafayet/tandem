@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>app.tandem.recorder.capture</string>
+    <key>CFBundleName</key>
+    <string>Tandem Capture</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Tandem shows and records your camera next to your screen.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Tandem records your voice with your screen.</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>
