@@ -31,6 +31,10 @@ where we deviate and the decisions taken.
 5. **Layouts** add split view in both orders (screen|camera, camera|screen) and a rounded-square
    bubble, per product direction.
 6. SQLite library index is deferred: the recordings folder is scanned directly until that proves slow.
+7. **Live drawing is a track, not pixels.** Strokes drawn over the screen while recording are saved
+   with their timing (`ink.json`, journaled live) and drawn at render time through the screen layer,
+   so they follow layout changes and can be hidden or removed after recording. The overlay that
+   shows them live is a Tandem window and therefore excluded from capture like every other.
 
 ## Milestones
 
@@ -39,6 +43,6 @@ where we deviate and the decisions taken.
 | M0 | Repo, workspace, helper contract, conformance tool, app shell | App launches helper; `hello` round-trips |
 | M1 | Concurrent screen/camera/mic capture into segments, exclusion, bubble, first export | 30-min sync ≤ 80 ms; kill -9 loses ≤ 10 s; no recorder UI in output |
 | M2 | Permission onboarding, recorder panel, countdown, toolbar, pause/mute/hide, shortcuts, basic review | Repeatable walkthrough recording without dev tools |
-| M3 | Split view, system audio, trim, layout editing, library, presets, Finder actions | Finished MP4 without another tool |
+| M3 | Split view, system audio, trim, layout editing, library, presets, Finder actions, live drawing | Finished MP4 without another tool |
 | M4 | Interruption handling, disk, endurance, a11y, signing/notarization, DMG + Homebrew | Spec §10 targets measured |
 | M5 | Windows helper, Linux helper, optional publishing | Same conformance suite passes |
