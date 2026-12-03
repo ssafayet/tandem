@@ -479,8 +479,8 @@ export function Review({ dir }: { dir: string }) {
         </aside>
       </div>
 
-      {files.screen && <video ref={screenRef} src={fileUrl(files.screen)} muted playsInline preload="auto" style={{ display: "none" }} />}
-      {files.camera && <video ref={cameraRef} src={fileUrl(files.camera)} muted playsInline preload="auto" style={{ display: "none" }} />}
+      {files.screen && <video ref={screenRef} src={fileUrl(files.screen)} crossOrigin="anonymous" muted playsInline preload="auto" style={{ display: "none" }} />}
+      {files.camera && <video ref={cameraRef} src={fileUrl(files.camera)} crossOrigin="anonymous" muted playsInline preload="auto" style={{ display: "none" }} />}
       {files.microphone && <audio ref={micRef} src={fileUrl(files.microphone)} preload="auto" />}
       {files.systemAudio && <audio ref={sysRef} src={fileUrl(files.systemAudio)} preload="auto" />}
     </>

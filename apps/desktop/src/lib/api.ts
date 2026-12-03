@@ -66,7 +66,13 @@ export const api = {
   showMainWindow: () => invoke<void>("show_main_window"),
 };
 
-export const fileUrl = (path: string) => convertFileSrc(path);
+// Media is served by the app's loopback server (see src-tauri/src/media.rs); the asset
+// protocol is only a fallback before app info has loaded.
+let mediaBase: string | null = null;
+export const setMediaBase = (base: string | null) => {
+  mediaBase = base;
+};
+export const fileUrl = (path: string) => (mediaBase ? `${mediaBase}/${encodeURIComponent(path)}` : convertFileSrc(path));
 
 export type Navigate = { route: "review" | "library" | "recorder"; dir?: string | null };
 

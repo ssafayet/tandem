@@ -40,6 +40,8 @@ pub struct AppState {
     exiting: AtomicBool,
     /// Set when a quit is waiting for the recording to be saved.
     pub quit_pending: AtomicBool,
+    /// `http://127.0.0.1:<port>/<token>` for media files (see media.rs).
+    pub media_base: std::sync::OnceLock<String>,
 }
 
 impl AppState {
@@ -63,6 +65,7 @@ impl AppState {
             epoch: Instant::now(),
             exiting: AtomicBool::new(false),
             quit_pending: AtomicBool::new(false),
+            media_base: std::sync::OnceLock::new(),
         })
     }
 

@@ -4,6 +4,7 @@ mod commands;
 mod error;
 mod helper;
 mod library;
+mod media;
 mod session;
 mod settings;
 mod shortcuts;
@@ -30,7 +31,20 @@ pub fn run() {
             let state = AppState::new(app.handle().clone());
             app.manage(state.clone());
 
-            // Recordings and cached thumbnails are served to the webview via the asset protocol.
+            install_panic_log(app.path().app_log_dir().ok());
+
+            // Recordings and cached images reach the webview through a loopback server, not
+            // the asset protocol (see media.rs for why).
+            let roots_state = state.clone();
+            match media::start(std::sync::Arc::new(move || {
+                vec![roots_state.settings().recordings_dir(), roots_state.cache_dir.clone()]
+            })) {
+                Ok(base) => {
+                    let _ = state.media_base.set(base);
+                }
+                Err(e) => eprintln!("[tandem] media server failed to start: {e}"),
+            }
+            // Fallback only, should the media server be unavailable.
             let scope = app.asset_protocol_scope();
             let _ = scope.allow_directory(state.settings().recordings_dir(), true);
             let _ = scope.allow_directory(&state.cache_dir, true);
@@ -118,6 +132,29 @@ pub fn run() {
         RunEvent::Reopen { .. } => windows::show_main(app, None),
         _ => {}
     });
+}
+
+/// Panics also go to `<log dir>/tandem.log`: a bundled app has no visible stderr, and a crash
+/// report alone does not carry the message.
+fn install_panic_log(dir: Option<std::path::PathBuf>) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = dir.as_ref() {
+            let _ = std::fs::create_dir_all(dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tandem.log")) {
+                use std::io::Write;
+                let thread = std::thread::current();
+                let _ = writeln!(
+                    f,
+                    "{} panic on thread '{}': {info}\n{}",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                    thread.name().unwrap_or("?"),
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+        }
+        default(info);
+    }));
 }
 
 fn spawn_event_loop(state: Arc<AppState>) {

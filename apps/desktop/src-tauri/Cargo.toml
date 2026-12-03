@@ -29,6 +29,9 @@ tauri-plugin-opener = "2.7"
 tauri-plugin-dialog = "2.9"
 trash = "5"
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already part of the build through Tauri; used to order overlay windows.
 objc2 = "0.6"

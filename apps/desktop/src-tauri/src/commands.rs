@@ -31,6 +31,8 @@ pub struct AppInfo {
     pub settings: Settings,
     pub recordings_dir: String,
     pub shortcut_conflicts: Vec<String>,
+    /// Prefix for media URLs; append the percent-encoded absolute path.
+    pub media_base: Option<String>,
 }
 
 #[tauri::command]
@@ -50,6 +52,7 @@ pub async fn app_info(state: S<'_>) -> AppResult<AppInfo> {
         recordings_dir: settings.recordings_dir().to_string_lossy().into_owned(),
         settings,
         shortcut_conflicts: conflicts,
+        media_base: state.media_base.get().cloned(),
     })
 }
 

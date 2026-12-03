@@ -3,4 +3,8 @@ import type { AppError } from "./AppError";
 import type { Capabilities } from "./Capabilities";
 import type { Settings } from "./Settings";
 
-export type AppInfo = { version: string, platform: string, osVersion: string | null, capabilities: Capabilities | null, helperError: AppError | null, settings: Settings, recordingsDir: string, shortcutConflicts: Array<string>, };
+export type AppInfo = { version: string, platform: string, osVersion: string | null, capabilities: Capabilities | null, helperError: AppError | null, settings: Settings, recordingsDir: string, shortcutConflicts: Array<string>, 
+/**
+ * Prefix for media URLs; append the percent-encoded absolute path.
+ */
+mediaBase: string | null, };
