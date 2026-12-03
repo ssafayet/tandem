@@ -156,6 +156,24 @@ pub struct LayoutPreview {
     pub layers: Vec<Layer>,
 }
 
+/// Turn drawing on or off (the overlay takes the mouse while on).
+#[tauri::command]
+pub async fn set_drawing(state: S<'_>, on: bool) -> AppResult<()> {
+    session::set_drawing(state.inner(), on).await
+}
+
+/// A finished stroke from the ink overlay.
+#[tauri::command]
+pub async fn add_ink_stroke(state: S<'_>, stroke: session::InkStrokeInput) -> AppResult<()> {
+    session::add_ink_stroke(state.inner(), stroke).await
+}
+
+/// Where the recorded area sits inside the ink overlay window.
+#[tauri::command]
+pub async fn ink_layout(state: S<'_>) -> AppResult<session::InkLayout> {
+    session::ink_layout(state.inner()).await
+}
+
 /// The recording toolbar's layout panel opened (with its height) or closed (0).
 #[tauri::command]
 pub fn set_toolbar_panel(app: tauri::AppHandle, height: f64) {
@@ -262,7 +280,7 @@ pub async fn preview_plan(dir: String, edits: Edits) -> AppResult<RenderPlan> {
     let p = tandem_core::project::Project::open(&dir)?;
     let m = p.manifest()?;
     let d = library::detail(&dir)?;
-    Ok(library::plan_for(&m, &edits, &d.files))
+    Ok(library::plan_for(&m, &edits, &d.files, &d.ink))
 }
 
 #[tauri::command]

@@ -2,6 +2,10 @@
 
 export type Display = { id: string, name: string, 
 /**
+ * Origin in global desktop points, top-left of the main display at (0, 0), y down.
+ */
+x: number, y: number, 
+/**
  * Logical size (points).
  */
 width: number, height: number, 

@@ -3392,6 +3392,7 @@ name = "tandem-desktop"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "objc2",
  "serde",
  "serde_json",
  "tandem-core",

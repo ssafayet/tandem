@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tandem_core::layout::{build_render_plan, MediaShape, PlanInput};
+use tandem_protocol::InkStroke;
 use tandem_core::project::{scan_projects, Edits, ExportRecord, Manifest, Project, ProjectState};
 use tandem_protocol::{ExportParams, RenderPlan, Request, TrackFiles, TrackKind};
 use tauri::Emitter;
@@ -34,6 +35,8 @@ pub struct ProjectDetail {
     pub edits: Edits,
     pub files: TrackFiles,
     pub plan: RenderPlan,
+    /// Every stroke drawn while recording, including ones the edits hide or remove.
+    pub ink: Vec<InkStroke>,
     pub read_only: bool,
 }
 
@@ -69,7 +72,9 @@ fn track_files(dir: &Path, m: &Manifest) -> TrackFiles {
     }
 }
 
-pub fn plan_for(m: &Manifest, edits: &Edits, files: &TrackFiles) -> RenderPlan {
+pub fn plan_for(m: &Manifest, edits: &Edits, files: &TrackFiles, ink: &[InkStroke]) -> RenderPlan {
+    // Ink lives on the screen; without a screen track there is nothing to draw it on.
+    let ink = if files.screen.is_some() { edits.ink.visible(ink) } else { Vec::new() };
     let aspect = |v: &Option<tandem_core::project::VideoInfo>| v.as_ref().map(|v| v.width as f64 / v.height.max(1) as f64);
     let media = MediaShape {
         canvas: m.canvas,
@@ -88,6 +93,7 @@ pub fn plan_for(m: &Manifest, edits: &Edits, files: &TrackFiles) -> RenderPlan {
         audio: edits.audio.clone(),
         screen_offset_nanos: 0,
         camera_offset_nanos: 0,
+        ink: &ink,
     })
 }
 
@@ -99,8 +105,9 @@ pub fn detail(dir: &Path) -> AppResult<ProjectDetail> {
     };
     let edits = p.edits().unwrap_or_else(|_| Edits::new(Default::default()));
     let files = track_files(dir, &manifest);
-    let plan = plan_for(&manifest, &edits, &files);
-    Ok(ProjectDetail { dir: dir.to_string_lossy().into_owned(), manifest, edits, files, plan, read_only })
+    let ink = p.ink();
+    let plan = plan_for(&manifest, &edits, &files, &ink);
+    Ok(ProjectDetail { dir: dir.to_string_lossy().into_owned(), manifest, edits, files, plan, ink, read_only })
 }
 
 pub fn save_edits(dir: &Path, mut edits: Edits) -> AppResult<ProjectDetail> {

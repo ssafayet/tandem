@@ -18,13 +18,14 @@ pub enum RecordingMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct Shortcuts {
     pub record: String,
     pub pause: String,
     pub mute: String,
     pub camera: String,
+    pub draw: String,
 }
 
 impl Default for Shortcuts {
@@ -34,6 +35,7 @@ impl Default for Shortcuts {
             pause: "Alt+Shift+P".into(),
             mute: "Alt+Shift+M".into(),
             camera: "Alt+Shift+C".into(),
+            draw: "Alt+Shift+D".into(),
         }
     }
 }

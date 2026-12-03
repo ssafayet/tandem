@@ -17,6 +17,7 @@ enum Action {
     Pause,
     Mute,
     Camera,
+    Draw,
 }
 
 #[derive(Default)]
@@ -37,6 +38,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     Action::Pause => session::toggle_pause(&state).await,
                     Action::Mute => session::toggle_mute(&state).await,
                     Action::Camera => session::toggle_camera(&state).await,
+                    Action::Draw => session::toggle_drawing(&state).await,
                 };
             });
         })
@@ -56,6 +58,7 @@ pub fn apply(app: &AppHandle, s: &Shortcuts) -> Vec<String> {
         (&s.pause, Action::Pause),
         (&s.mute, Action::Mute),
         (&s.camera, Action::Camera),
+        (&s.draw, Action::Draw),
     ] {
         if accel.trim().is_empty() {
             continue;

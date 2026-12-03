@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tandem_core::layout::{snap_bubble, CanvasSize, Composition, CompositionEvent, LayoutKind};
 use tandem_core::project::{Edits, JournalEntry, Manifest, Project, ProjectState, AudioInfo, TrackRecord, VideoInfo};
 use tandem_core::session::{ActiveClock, SessionInput, SessionPhase};
@@ -33,8 +33,63 @@ pub struct SessionSnapshot {
     pub has_camera: bool,
     pub has_microphone: bool,
     pub composition: Composition,
+    /// Drawing over the screen is possible in this session.
+    pub can_draw: bool,
+    /// The ink overlay has the mouse.
+    pub drawing: bool,
     pub warning: Option<String>,
     pub error: Option<AppError>,
+}
+
+/// A rectangle in desktop points (top-left origin, y down).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PointRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Where the recorded area sits inside the ink overlay, in the overlay's own points.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkLayout {
+    pub target: PointRect,
+    /// True when a single window is recorded (drawing outside it is not kept).
+    pub window: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkPointInput {
+    /// Normalized to the recorded area.
+    pub x: f64,
+    pub y: f64,
+    /// Milliseconds on the overlay's clock; only differences matter.
+    pub ms: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkStrokeInput {
+    pub tool: InkTool,
+    pub color: String,
+    /// Fraction of the recorded area's height.
+    pub width: f64,
+    pub points: Vec<InkPointInput>,
+}
+
+/// The ink overlay and the recorded area, in desktop points.
+#[derive(Debug, Clone, Copy)]
+struct InkTarget {
+    overlay: PointRect,
+    target: PointRect,
+    window: bool,
 }
 
 struct Active {
@@ -48,10 +103,13 @@ struct Active {
     has_camera: bool,
     has_mic: bool,
     countdown_task: Option<tokio::task::JoinHandle<()>>,
+    ink: Vec<InkStroke>,
+    ink_target: Option<InkTarget>,
 }
 
 pub struct SessionController {
     phase: SessionPhase,
+    drawing: bool,
     active: Option<Active>,
     countdown: Option<u32>,
     warning: Option<String>,
@@ -61,7 +119,7 @@ pub struct SessionController {
 
 impl Default for SessionController {
     fn default() -> Self {
-        SessionController { phase: SessionPhase::Idle, active: None, countdown: None, warning: None, error: None, last_project: None }
+        SessionController { phase: SessionPhase::Idle, drawing: false, active: None, countdown: None, warning: None, error: None, last_project: None }
     }
 }
 
@@ -92,6 +150,8 @@ impl SessionController {
             has_camera: a.map_or(settings.mode != RecordingMode::ScreenOnly, |a| a.has_camera),
             has_microphone: a.map_or(settings.microphone_enabled, |a| a.has_mic),
             composition: a.map_or(settings.composition, |a| a.composition),
+            can_draw: a.map_or(false, |a| a.ink_target.is_some()),
+            drawing: self.drawing,
             warning: self.warning.clone(),
             error: self.error.clone(),
         }
@@ -230,6 +290,8 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
             has_camera: camera.is_some(),
             has_mic: microphone.is_some(),
             countdown_task: None,
+            ink: Vec::new(),
+            ink_target: None,
         });
     }
 
@@ -339,9 +401,16 @@ async fn begin(state: &Arc<AppState>) -> AppResult<()> {
         if let Some(a) = s.active.as_mut() {
             a.clock.start(now);
             a.project.append_journal(&JournalEntry::SessionStarted { at: chrono::Utc::now() })?;
+            if a.manifest.sources.screen.is_some() {
+                a.ink_target = ink_target(state, &state.settings());
+            }
         }
     }
     windows::close_countdown(&state.app);
+    let target = state.session.lock().await.active.as_ref().and_then(|a| a.ink_target);
+    if let Some(t) = target {
+        windows::show_ink(&state.app, t.overlay.x, t.overlay.y, t.overlay.w, t.overlay.h);
+    }
     windows::show_toolbar(&state.app);
     emit(state).await;
     Ok(())
@@ -608,10 +677,12 @@ pub async fn stop(state: &Arc<AppState>) -> AppResult<PathBuf> {
             _ => return Err(AppError::new("sessionState", "Nothing is recording.")),
         }
         s.go(SessionInput::Stop)?;
+        s.drawing = false;
         s.active.as_ref().map(|a| a.manifest.session_id.clone()).unwrap_or_default()
     };
     emit(state).await;
     windows::close_toolbar(&state.app);
+    windows::close_ink(&state.app);
     let result: AppResult<StopResult> = match state.helper().await {
         Ok(h) => h.call(Request::StopSession { session_id }).await,
         Err(e) => Err(e),
@@ -640,11 +711,15 @@ async fn finalize(state: &Arc<AppState>, result: Option<&StopResult>) -> AppResu
     let edits = active.edits.clone();
     let mut manifest = active.manifest.clone();
     let pauses = active.clock.pauses().to_vec();
+    let ink = std::mem::take(&mut active.ink);
     let result = result.cloned();
     let outcome = tokio::task::spawn_blocking(move || -> AppResult<Manifest> {
         project.write_edits(&edits)?;
         match result {
             Some(r) => {
+                if !ink.is_empty() {
+                    project.write_ink(&ink)?;
+                }
                 let _ = project.append_journal(&JournalEntry::Stopped { active_nanos: r.active_nanos });
                 manifest.tracks.clear();
                 for t in &r.tracks {
@@ -692,8 +767,13 @@ pub async fn abort(state: &Arc<AppState>, error: Option<AppError>) -> AppResult<
     if matches!(phase, SessionPhase::Countdown | SessionPhase::Preparing) {
         cancel_countdown(state).await?;
     } else if phase.is_capturing() || phase == SessionPhase::Finalizing {
-        let _ = state.session.lock().await.go(SessionInput::Fail);
+        {
+            let mut s = state.session.lock().await;
+            let _ = s.go(SessionInput::Fail);
+            s.drawing = false;
+        }
         windows::close_toolbar(&state.app);
+        windows::close_ink(&state.app);
         let dir = finalize(state, None).await.ok();
         let mut s = state.session.lock().await;
         s.phase = SessionPhase::Failed;
@@ -716,4 +796,148 @@ pub async fn reset(state: &Arc<AppState>) {
         s.warning = None;
     }
     emit(state).await;
+}
+
+/// The display to cover with the ink overlay and the recorded area inside it, from the
+/// latest source list. None when the source is unknown (then drawing is not offered).
+fn ink_target(state: &AppState, settings: &Settings) -> Option<InkTarget> {
+    let rect = |x: i32, y: i32, w: u32, h: u32| PointRect { x: x as f64, y: y as f64, w: w as f64, h: h as f64 };
+    let displays = state.displays.lock().unwrap().clone();
+    match settings.screen_source.as_ref()? {
+        ScreenSource::Display { id } => {
+            let d = displays.iter().find(|d| &d.id == id)?;
+            let r = rect(d.x, d.y, d.width, d.height);
+            Some(InkTarget { overlay: r, target: r, window: false })
+        }
+        ScreenSource::Window { id } => {
+            let w = state.windows.lock().unwrap().iter().find(|w| &w.id == id).cloned()?;
+            let target = rect(w.x, w.y, w.width, w.height);
+            let (cx, cy) = (target.x + target.w / 2.0, target.y + target.h / 2.0);
+            let d = displays
+                .iter()
+                .find(|d| {
+                    let r = rect(d.x, d.y, d.width, d.height);
+                    cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h
+                })
+                .or_else(|| displays.iter().find(|d| d.is_main))?;
+            Some(InkTarget { overlay: rect(d.x, d.y, d.width, d.height), target, window: true })
+        }
+    }
+}
+
+pub async fn ink_layout(state: &Arc<AppState>) -> AppResult<InkLayout> {
+    let t = state
+        .session
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .and_then(|a| a.ink_target)
+        .ok_or_else(|| AppError::new("sessionState", "Drawing is not available."))?;
+    // Measure from where the system actually put the overlay (it may keep clear of the menu bar).
+    let (ox, oy) = windows::ink_origin(&state.app).unwrap_or((t.overlay.x, t.overlay.y));
+    Ok(InkLayout {
+        target: PointRect { x: t.target.x - ox, y: t.target.y - oy, ..t.target },
+        window: t.window,
+    })
+}
+
+pub async fn set_drawing(state: &Arc<AppState>, on: bool) -> AppResult<()> {
+    {
+        let mut s = state.session.lock().await;
+        let available = s.phase.is_capturing() && s.active.as_ref().map_or(false, |a| a.ink_target.is_some());
+        let on = on && available;
+        if s.drawing == on {
+            return Ok(());
+        }
+        s.drawing = on;
+        windows::set_ink_interactive(&state.app, on);
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn toggle_drawing(state: &Arc<AppState>) -> AppResult<()> {
+    let on = state.session.lock().await.drawing;
+    set_drawing(state, !on).await
+}
+
+/// Stamp a finished stroke on the recording timeline and journal it.
+///
+/// The overlay reports point times on its own clock; only the gaps between them are used.
+/// The last point is "now" on the session clock, so the app stays the one authority on time.
+pub async fn add_ink_stroke(state: &Arc<AppState>, input: InkStrokeInput) -> AppResult<()> {
+    let mut s = state.session.lock().await;
+    let now = state.now();
+    if !s.phase.is_capturing() {
+        return Ok(()); // finished after Stop: nothing to attach it to
+    }
+    let Some(a) = s.active.as_mut() else { return Ok(()) };
+    let stroke = stamp_stroke(input, a.clock.active(now), uuid::Uuid::new_v4().to_string());
+    if stroke.points.is_empty() {
+        return Ok(());
+    }
+    a.project.append_journal(&JournalEntry::Ink(stroke.clone()))?;
+    a.ink.push(stroke);
+    Ok(())
+}
+
+fn stamp_stroke(input: InkStrokeInput, active_now: i64, id: String) -> InkStroke {
+    let last_ms = input.points.last().map_or(0.0, |p| p.ms);
+    let mut prev = 0_i64;
+    let points = input
+        .points
+        .iter()
+        .filter(|p| p.x.is_finite() && p.y.is_finite() && p.ms.is_finite())
+        .map(|p| {
+            let t = (active_now - ((last_ms - p.ms).max(0.0) * 1e6) as i64).max(0).max(prev);
+            prev = t;
+            InkPoint { x: p.x, y: p.y, t_nanos: t }
+        })
+        .collect();
+    let color = if input.color.len() == 7 && input.color.starts_with('#') && input.color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        input.color
+    } else {
+        "#7c5cff".to_string()
+    };
+    InkStroke { id, tool: input.tool, color, width: input.width.clamp(0.0005, 0.1), points }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strokes_end_now_on_the_session_clock() {
+        let input = InkStrokeInput {
+            tool: InkTool::Pen,
+            color: "#FF2D55".into(),
+            width: 0.004,
+            points: vec![
+                InkPointInput { x: 0.1, y: 0.1, ms: 1000.0 },
+                InkPointInput { x: 0.2, y: 0.2, ms: 1250.0 },
+                InkPointInput { x: f64::NAN, y: 0.2, ms: 1300.0 },
+                InkPointInput { x: 0.3, y: 0.3, ms: 1500.0 },
+            ],
+        };
+        let k = stamp_stroke(input, 10_000_000_000, "a".into());
+        let t: Vec<i64> = k.points.iter().map(|p| p.t_nanos).collect();
+        assert_eq!(t, [9_500_000_000, 9_750_000_000, 10_000_000_000]);
+        assert_eq!(k.color, "#FF2D55");
+    }
+
+    #[test]
+    fn stroke_times_never_go_negative_and_bad_colors_are_replaced() {
+        let input = InkStrokeInput {
+            tool: InkTool::Highlighter,
+            color: "red; drop".into(),
+            width: 5.0,
+            points: vec![InkPointInput { x: 0.0, y: 0.0, ms: 0.0 }, InkPointInput { x: 1.0, y: 1.0, ms: 2000.0 }],
+        };
+        let k = stamp_stroke(input, 500_000_000, "b".into());
+        assert_eq!(k.points[0].t_nanos, 0);
+        assert_eq!(k.points[1].t_nanos, 500_000_000);
+        assert_eq!(k.color, "#7c5cff");
+        assert_eq!(k.width, 0.1);
+    }
 }
