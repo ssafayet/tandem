@@ -73,6 +73,7 @@ final class SourceService {
         let displays = content.displays.map { d -> DisplayInfo in
             let px = pixelSize(of: d.displayID, fallback: CGSize(width: d.width, height: d.height))
             return DisplayInfo(id: String(d.displayID), name: screenName(for: d.displayID),
+                               x: Int(d.frame.minX), y: Int(d.frame.minY),
                                width: d.width, height: d.height,
                                pixelWidth: Int(px.width), pixelHeight: Int(px.height),
                                isMain: d.displayID == mainID)
@@ -84,6 +85,7 @@ final class SourceService {
             let title = w.title ?? ""
             return WindowInfo(id: String(w.windowID), appName: app.applicationName,
                               title: title.isEmpty ? app.applicationName : title,
+                              x: Int(w.frame.minX), y: Int(w.frame.minY),
                               width: Int(w.frame.width), height: Int(w.frame.height))
         }
         return SourcesResult(displays: displays, windows: windows,
