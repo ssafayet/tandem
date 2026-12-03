@@ -1,0 +1,108 @@
+//! User preferences, stored as JSON in the OS app-config directory.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tandem_core::layout::Composition;
+use tandem_core::project::{read_json_with_backup, write_json_atomic};
+use tandem_protocol::ScreenSource;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum RecordingMode {
+    ScreenAndCamera,
+    ScreenOnly,
+    CameraOnly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Shortcuts {
+    pub record: String,
+    pub pause: String,
+    pub mute: String,
+    pub camera: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Shortcuts {
+            record: "Alt+Shift+R".into(),
+            pause: "Alt+Shift+P".into(),
+            mute: "Alt+Shift+M".into(),
+            camera: "Alt+Shift+C".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct Settings {
+    pub onboarding_complete: bool,
+    pub recordings_dir: Option<String>,
+    pub mode: RecordingMode,
+    pub screen_source: Option<ScreenSource>,
+    pub camera_id: Option<String>,
+    pub microphone_id: Option<String>,
+    pub microphone_enabled: bool,
+    pub system_audio: bool,
+    pub show_cursor: bool,
+    pub composition: Composition,
+    pub mirror_preview: bool,
+    pub countdown_seconds: u32,
+    /// Long edge × short edge box the output is fitted into.
+    pub max_long_edge: u32,
+    pub max_short_edge: u32,
+    pub fps: u32,
+    pub shortcuts: Shortcuts,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            onboarding_complete: false,
+            recordings_dir: None,
+            mode: RecordingMode::ScreenAndCamera,
+            screen_source: None,
+            camera_id: None,
+            microphone_id: None,
+            microphone_enabled: true,
+            system_audio: false,
+            show_cursor: true,
+            composition: Composition::default(),
+            mirror_preview: true,
+            countdown_seconds: 3,
+            max_long_edge: 1920,
+            max_short_edge: 1080,
+            fps: 30,
+            shortcuts: Shortcuts::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Settings {
+        read_json_with_backup(path).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        write_json_atomic(path, self).map_err(|e| std::io::Error::other(e.to_string()))
+    }
+
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.recordings_dir.as_ref().map(PathBuf::from).unwrap_or_else(default_recordings_dir)
+    }
+}
+
+pub fn default_recordings_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    let movies = if cfg!(target_os = "macos") { home.join("Movies") } else { home.join("Videos") };
+    movies.join("Tandem")
+}

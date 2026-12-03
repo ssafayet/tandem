@@ -1,0 +1,719 @@
+//! The serialized session controller: one recording at a time, driven by commands, shortcuts
+//! and helper events. Platform-neutral: everything native goes through the helper protocol.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+use tandem_core::layout::{snap_bubble, CanvasSize, Composition, CompositionEvent, LayoutKind};
+use tandem_core::project::{Edits, JournalEntry, Manifest, Project, ProjectState, AudioInfo, TrackRecord, VideoInfo};
+use tandem_core::session::{ActiveClock, SessionInput, SessionPhase};
+use tandem_protocol::*;
+use tauri::Emitter;
+use ts_rs::TS;
+
+use crate::error::{AppError, AppResult};
+use crate::settings::{RecordingMode, Settings};
+use crate::state::AppState;
+use crate::windows;
+
+pub const SEGMENT_SECONDS: u32 = 5;
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SessionSnapshot {
+    pub phase: SessionPhase,
+    pub project_dir: Option<String>,
+    /// Recorded time at the moment this snapshot was taken.
+    #[ts(type = "number")]
+    pub active_nanos: i64,
+    pub countdown: Option<u32>,
+    pub mic_muted: bool,
+    pub has_camera: bool,
+    pub has_microphone: bool,
+    pub composition: Composition,
+    pub warning: Option<String>,
+    pub error: Option<AppError>,
+}
+
+struct Active {
+    project: Project,
+    manifest: Manifest,
+    edits: Edits,
+    clock: ActiveClock,
+    composition: Composition,
+    canvas: CanvasSize,
+    mic_muted: bool,
+    has_camera: bool,
+    has_mic: bool,
+    countdown_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+pub struct SessionController {
+    phase: SessionPhase,
+    active: Option<Active>,
+    countdown: Option<u32>,
+    warning: Option<String>,
+    error: Option<AppError>,
+    last_project: Option<PathBuf>,
+}
+
+impl Default for SessionController {
+    fn default() -> Self {
+        SessionController { phase: SessionPhase::Idle, active: None, countdown: None, warning: None, error: None, last_project: None }
+    }
+}
+
+impl SessionController {
+    fn go(&mut self, input: SessionInput) -> AppResult<()> {
+        self.phase = self
+            .phase
+            .next(input)
+            .map_err(|e| AppError::new("sessionState", e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn phase(&self) -> SessionPhase {
+        self.phase
+    }
+
+    pub fn snapshot(&self, now: i64, settings: &Settings) -> SessionSnapshot {
+        let a = self.active.as_ref();
+        SessionSnapshot {
+            phase: self.phase,
+            project_dir: a
+                .map(|a| a.project.dir.clone())
+                .or_else(|| self.last_project.clone())
+                .map(|p| p.to_string_lossy().into_owned()),
+            active_nanos: a.map_or(0, |a| a.clock.active(now)),
+            countdown: self.countdown,
+            mic_muted: a.map_or(false, |a| a.mic_muted),
+            has_camera: a.map_or(settings.mode != RecordingMode::ScreenOnly, |a| a.has_camera),
+            has_microphone: a.map_or(settings.microphone_enabled, |a| a.has_mic),
+            composition: a.map_or(settings.composition, |a| a.composition),
+            warning: self.warning.clone(),
+            error: self.error.clone(),
+        }
+    }
+
+    /// Record a composition change on the live timeline (journal first, then edits).
+    fn push_composition(&mut self, now: i64, comp: Composition) {
+        let Some(a) = self.active.as_mut() else { return };
+        let comp = comp.normalized(a.canvas.aspect());
+        a.composition = comp;
+        if self.phase.is_capturing() {
+            let ev = CompositionEvent { at_nanos: a.clock.active(now), composition: comp };
+            let _ = a.project.append_journal(&JournalEntry::Composition(ev.clone()));
+            // Several changes at the same instant collapse into the last one.
+            if a.edits.events.last().map_or(false, |l| l.at_nanos == ev.at_nanos) {
+                a.edits.events.pop();
+            }
+            a.edits.events.push(ev);
+        } else {
+            a.edits.apply_to_whole(comp);
+        }
+    }
+}
+
+pub async fn emit(state: &AppState) {
+    let snap = {
+        let s = state.session.lock().await;
+        s.snapshot(state.now(), &state.settings())
+    };
+    let _ = state.app.emit("session", &snap);
+    crate::tray::refresh(&state.app, snap.phase);
+}
+
+fn even_canvas(settings: &Settings, aspect: f64) -> CanvasSize {
+    CanvasSize::fit(aspect, settings.max_long_edge, settings.max_short_edge)
+}
+
+/// Full start: validate → create project → prepare helper → countdown → record.
+pub async fn start(state: &Arc<AppState>) -> AppResult<()> {
+    let settings = state.settings();
+    {
+        let mut s = state.session.lock().await;
+        if s.phase.is_active() {
+            return Ok(()); // duplicate request: keep current state
+        }
+        s.go(SessionInput::Prepare)?;
+        s.error = None;
+        s.warning = None;
+    }
+    emit(state).await;
+    match prepare(state, &settings).await {
+        Ok(()) => {
+            emit(state).await;
+            Ok(())
+        }
+        Err(e) => {
+            let mut s = state.session.lock().await;
+            if let Some(a) = s.active.take() {
+                // Nothing was recorded yet: remove the empty project.
+                let _ = std::fs::remove_dir_all(&a.project.dir);
+            }
+            s.phase = SessionPhase::Idle;
+            s.countdown = None;
+            s.error = Some(e.clone());
+            drop(s);
+            emit(state).await;
+            windows::show_main(&state.app, None);
+            Err(e)
+        }
+    }
+}
+
+async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
+    let helper = state.helper().await?;
+    let use_screen = settings.mode != RecordingMode::CameraOnly;
+    let use_camera = settings.mode != RecordingMode::ScreenOnly;
+
+    let screen = if use_screen {
+        let source = settings
+            .screen_source
+            .clone()
+            .ok_or_else(|| AppError::new("noSource", "Choose a screen or window to record.").with_action("chooseSource"))?;
+        Some(ScreenCaptureConfig {
+            source,
+            max_width: settings.max_long_edge,
+            max_height: settings.max_short_edge,
+            fps: settings.fps,
+            show_cursor: settings.show_cursor,
+            capture_system_audio: settings.system_audio,
+        })
+    } else {
+        None
+    };
+    let camera = if use_camera {
+        let id = settings
+            .camera_id
+            .clone()
+            .ok_or_else(|| AppError::new("noCamera", "Choose a camera, or switch to Screen only.").with_action("chooseCamera"))?;
+        Some(CameraCaptureConfig { device_id: id, max_height: 720, fps: 30 })
+    } else {
+        None
+    };
+    let microphone = if settings.microphone_enabled {
+        let id = settings
+            .microphone_id
+            .clone()
+            .ok_or_else(|| AppError::new("noMicrophone", "Choose a microphone or turn it off.").with_action("chooseMicrophone"))?;
+        Some(MicrophoneCaptureConfig { device_id: id })
+    } else {
+        None
+    };
+
+    let root = settings.recordings_dir();
+    std::fs::create_dir_all(&root).map_err(|e| {
+        AppError::new("destinationUnavailable", format!("Cannot use {}: {e}", root.display())).with_action("chooseFolder")
+    })?;
+    let mut manifest = Manifest::new(
+        chrono::Local::now().format("Recording %Y-%m-%d %H.%M").to_string(),
+        env!("CARGO_PKG_VERSION"),
+        CanvasSize { width: 1920, height: 1080 },
+    );
+    let edits = Edits::new(settings.composition);
+    let project = Project::create(&root, &manifest, &edits)?;
+    let session_id = manifest.session_id.clone();
+
+    {
+        let mut s = state.session.lock().await;
+        s.active = Some(Active {
+            project: Project { dir: project.dir.clone() },
+            manifest: manifest.clone(),
+            edits: edits.clone(),
+            clock: ActiveClock::default(),
+            composition: settings.composition,
+            canvas: manifest.canvas,
+            mic_muted: false,
+            has_camera: camera.is_some(),
+            has_mic: microphone.is_some(),
+            countdown_task: None,
+        });
+    }
+
+    let prepared: PreparedSession = helper
+        .call(Request::PrepareSession(PrepareSessionParams {
+            session_id: session_id.clone(),
+            project_dir: project.dir.to_string_lossy().into_owned(),
+            screen: screen.clone(),
+            camera: camera.clone(),
+            microphone: microphone.clone(),
+            segment_seconds: SEGMENT_SECONDS,
+        }))
+        .await?;
+
+    // The output keeps the source's aspect ratio for the whole recording.
+    let aspect = prepared
+        .screen
+        .as_ref()
+        .or(prepared.camera.as_ref())
+        .map(|f| f.width as f64 / f.height.max(1) as f64)
+        .unwrap_or(16.0 / 9.0);
+    let canvas = even_canvas(settings, aspect);
+    manifest.canvas = canvas;
+    let video = |f: &Option<VideoFormat>, name: String| {
+        f.as_ref().map(|f| VideoInfo { name, width: f.width, height: f.height, fps: f.fps })
+    };
+    let sources = state.displays.lock().unwrap().clone();
+    let screen_name = match screen.as_ref().map(|s| &s.source) {
+        Some(ScreenSource::Display { id }) => sources.iter().find(|d| &d.id == id).map(|d| d.name.clone()).unwrap_or("Display".into()),
+        Some(ScreenSource::Window { .. }) => "Window".into(),
+        None => String::new(),
+    };
+    manifest.sources.screen = video(&prepared.screen, screen_name);
+    manifest.sources.camera = video(&prepared.camera, "Camera".into());
+    manifest.sources.microphone = prepared.microphone.as_ref().map(|a| AudioInfo { name: "Microphone".into(), sample_rate: a.sample_rate, channels: a.channels });
+    manifest.sources.system_audio = prepared.system_audio.as_ref().map(|a| AudioInfo { name: "System audio".into(), sample_rate: a.sample_rate, channels: a.channels });
+    let composition = settings.composition.normalized(canvas.aspect());
+
+    {
+        let mut s = state.session.lock().await;
+        let a = s.active.as_mut().expect("active session");
+        a.canvas = canvas;
+        a.composition = composition;
+        a.edits = Edits::new(composition);
+        a.manifest = manifest.clone();
+        a.project.write_manifest(&manifest)?;
+        a.project.write_edits(&a.edits)?;
+        s.go(SessionInput::Prepared)?;
+        s.countdown = Some(settings.countdown_seconds);
+    }
+
+    // The bubble follows the recording's coordinate space; keep it in sync with the layout.
+    // Camera-only keeps the bubble as a self-view (there is no screen track to leak into).
+    let self_view = settings.mode == RecordingMode::CameraOnly;
+    if camera.is_some() && (self_view || (composition.layout == LayoutKind::Bubble && composition.camera_visible)) {
+        let _ = show_bubble(state, &composition, None).await;
+    }
+    windows::hide_main(&state.app);
+    windows::show_countdown(&state.app);
+
+    let st = state.clone();
+    let task = tokio::spawn(async move {
+        let mut n = settings_countdown(&st);
+        while n > 0 {
+            {
+                let mut s = st.session.lock().await;
+                if s.phase != SessionPhase::Countdown {
+                    return;
+                }
+                s.countdown = Some(n);
+            }
+            emit(&st).await;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            n -= 1;
+        }
+        if let Err(e) = begin(&st).await {
+            eprintln!("[tandem] start failed: {e}");
+            let _ = abort(&st, Some(e)).await;
+        }
+    });
+    if let Some(a) = state.session.lock().await.active.as_mut() {
+        a.countdown_task = Some(task);
+    }
+    Ok(())
+}
+
+fn settings_countdown(state: &AppState) -> u32 {
+    state.settings().countdown_seconds.min(10)
+}
+
+/// Countdown finished: start persisting media.
+async fn begin(state: &Arc<AppState>) -> AppResult<()> {
+    let session_id = {
+        let s = state.session.lock().await;
+        if s.phase != SessionPhase::Countdown {
+            return Ok(());
+        }
+        s.active.as_ref().map(|a| a.manifest.session_id.clone()).unwrap_or_default()
+    };
+    let helper = state.helper().await?;
+    let _: SessionClock = helper.call(Request::StartSession { session_id }).await?;
+    {
+        let mut s = state.session.lock().await;
+        let now = state.now();
+        s.go(SessionInput::CountdownFinished)?;
+        s.countdown = None;
+        if let Some(a) = s.active.as_mut() {
+            a.clock.start(now);
+            a.project.append_journal(&JournalEntry::SessionStarted { at: chrono::Utc::now() })?;
+        }
+    }
+    windows::close_countdown(&state.app);
+    windows::show_toolbar(&state.app);
+    emit(state).await;
+    Ok(())
+}
+
+/// Leave a prepared/counting-down session without recording anything.
+pub async fn cancel_countdown(state: &Arc<AppState>) -> AppResult<()> {
+    let (session_id, dir) = {
+        let mut s = state.session.lock().await;
+        if !matches!(s.phase, SessionPhase::Countdown | SessionPhase::Preparing) {
+            return Ok(());
+        }
+        s.go(SessionInput::Cancel)?;
+        s.countdown = None;
+        match s.active.take() {
+            Some(a) => {
+                if let Some(t) = a.countdown_task {
+                    t.abort();
+                }
+                (a.manifest.session_id, a.project.dir)
+            }
+            None => return Ok(()),
+        }
+    };
+    if let Ok(h) = state.helper().await {
+        let _ = h.call_value(Request::CancelSession { session_id }).await;
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    windows::close_countdown(&state.app);
+    windows::show_main(&state.app, None);
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn pause(state: &Arc<AppState>) -> AppResult<()> {
+    let id = {
+        let s = state.session.lock().await;
+        if s.phase != SessionPhase::Recording {
+            return Ok(());
+        }
+        s.active.as_ref().map(|a| a.manifest.session_id.clone()).unwrap_or_default()
+    };
+    let clock: SessionClock = state.helper().await?.call(Request::PauseSession { session_id: id }).await?;
+    {
+        let mut s = state.session.lock().await;
+        s.go(SessionInput::Pause)?;
+        let now = state.now();
+        if let Some(a) = s.active.as_mut() {
+            a.clock.pause(now);
+            let _ = a.project.append_journal(&JournalEntry::Paused { active_nanos: clock.active_nanos });
+        }
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn resume(state: &Arc<AppState>) -> AppResult<()> {
+    let id = {
+        let s = state.session.lock().await;
+        if s.phase != SessionPhase::Paused {
+            return Ok(());
+        }
+        s.active.as_ref().map(|a| a.manifest.session_id.clone()).unwrap_or_default()
+    };
+    let clock: SessionClock = state.helper().await?.call(Request::ResumeSession { session_id: id }).await?;
+    {
+        let mut s = state.session.lock().await;
+        s.go(SessionInput::Resume)?;
+        s.warning = None;
+        let now = state.now();
+        if let Some(a) = s.active.as_mut() {
+            a.clock.resume(now);
+            let _ = a.project.append_journal(&JournalEntry::Resumed { active_nanos: clock.active_nanos });
+        }
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn toggle_pause(state: &Arc<AppState>) -> AppResult<()> {
+    let phase = state.session.lock().await.phase;
+    match phase {
+        SessionPhase::Recording => pause(state).await,
+        SessionPhase::Paused => resume(state).await,
+        _ => Ok(()),
+    }
+}
+
+pub async fn set_mic_muted(state: &Arc<AppState>, muted: bool) -> AppResult<()> {
+    let id = {
+        let s = state.session.lock().await;
+        match s.active.as_ref() {
+            Some(a) if a.has_mic && s.phase.is_active() => a.manifest.session_id.clone(),
+            _ => return Ok(()),
+        }
+    };
+    let _: serde_json::Value = state.helper().await?.call(Request::SetMicrophoneMuted { session_id: id, muted }).await?;
+    if let Some(a) = state.session.lock().await.active.as_mut() {
+        a.mic_muted = muted;
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn toggle_mute(state: &Arc<AppState>) -> AppResult<()> {
+    let muted = state.session.lock().await.active.as_ref().map_or(false, |a| a.mic_muted);
+    set_mic_muted(state, !muted).await
+}
+
+/// Change the live composition (layout, bubble, visibility). Recorded as a timed event.
+pub async fn set_composition(state: &Arc<AppState>, comp: Composition) -> AppResult<()> {
+    let (comp, has_camera) = {
+        let mut s = state.session.lock().await;
+        let now = state.now();
+        if s.active.is_none() {
+            drop(s);
+            let canvas_aspect = state.display_aspect(None);
+            let comp = comp.normalized(canvas_aspect);
+            state.update_settings(|st| st.composition = comp);
+            emit(state).await;
+            return Ok(());
+        }
+        s.push_composition(now, comp);
+        let a = s.active.as_ref().unwrap();
+        (a.composition, a.has_camera)
+    };
+    state.update_settings(|st| {
+        // Remember layout preferences, not one-off visibility.
+        st.composition = Composition { camera_visible: true, ..comp };
+    });
+    if has_camera {
+        if comp.layout == LayoutKind::Bubble && comp.camera_visible {
+            let _ = show_bubble(state, &comp, None).await;
+        } else if let Ok(h) = state.helper().await {
+            let _ = h.call_value(Request::HideCameraPreview {}).await;
+        }
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn toggle_camera(state: &Arc<AppState>) -> AppResult<()> {
+    let comp = {
+        let s = state.session.lock().await;
+        match s.active.as_ref() {
+            Some(a) if a.has_camera => a.composition,
+            _ => return Ok(()),
+        }
+    };
+    set_composition(state, Composition { camera_visible: !comp.camera_visible, ..comp }).await
+}
+
+/// Show the floating bubble at the composition's bubble position.
+pub async fn show_bubble(state: &AppState, comp: &Composition, display_id: Option<String>) -> AppResult<()> {
+    let settings = state.settings();
+    let Some(device_id) = settings.camera_id.clone() else { return Ok(()) };
+    let helper = state.helper().await?;
+    let _: serde_json::Value = helper
+        .call(Request::ShowCameraPreview(CameraPreviewParams {
+            device_id,
+            shape: comp.bubble.shape,
+            mirrored: settings.mirror_preview,
+            placement: Some(BubblePlacement {
+                display_id,
+                center_x: comp.bubble.center_x,
+                center_y: comp.bubble.center_y,
+                size: comp.bubble.size,
+            }),
+        }))
+        .await?;
+    Ok(())
+}
+
+/// The person dropped the bubble: snap it, store it, and move the native bubble to match.
+pub async fn on_bubble_moved(state: &Arc<AppState>, placement: BubblePlacement) {
+    let (comp, recording) = {
+        let mut s = state.session.lock().await;
+        let now = state.now();
+        match s.active.as_ref() {
+            Some(a) => {
+                let mut c = a.composition;
+                c.bubble.center_x = placement.center_x;
+                c.bubble.center_y = placement.center_y;
+                c.bubble.size = placement.size;
+                c.bubble = snap_bubble(c.bubble.clone(), a.canvas.aspect());
+                s.push_composition(now, c);
+                (s.active.as_ref().unwrap().composition, true)
+            }
+            None => {
+                let aspect = state.display_aspect(placement.display_id.as_deref());
+                let mut c = state.settings().composition;
+                c.bubble.center_x = placement.center_x;
+                c.bubble.center_y = placement.center_y;
+                c.bubble.size = placement.size;
+                c.bubble = snap_bubble(c.bubble, aspect);
+                (c.normalized(aspect), false)
+            }
+        }
+    };
+    state.update_settings(|st| st.composition.bubble = comp.bubble);
+    let display = if recording { None } else { placement.display_id };
+    let _ = show_bubble(state, &comp, display).await;
+    emit(state).await;
+}
+
+pub async fn on_segment(state: &Arc<AppState>, seg: SegmentCommitted) {
+    let s = state.session.lock().await;
+    if let Some(a) = s.active.as_ref() {
+        if a.manifest.session_id == seg.session_id {
+            let _ = a.project.append_journal(&JournalEntry::Segment {
+                track: seg.track,
+                index: seg.index,
+                file: seg.file,
+                start_nanos: seg.start_nanos,
+                duration_nanos: seg.duration_nanos,
+            });
+        }
+    }
+}
+
+pub async fn on_device_lost(state: &Arc<AppState>, track: TrackKind, reason: String) {
+    {
+        let mut s = state.session.lock().await;
+        let now = state.now();
+        if !s.phase.is_capturing() {
+            return;
+        }
+        match track {
+            TrackKind::Camera => {
+                if let Some(c) = s.active.as_ref().map(|a| a.composition) {
+                    s.push_composition(now, Composition { camera_visible: false, ..c });
+                }
+                s.warning = Some(format!("{reason} The camera is hidden; screen and audio continue."));
+            }
+            TrackKind::Microphone | TrackKind::Screen => {
+                // The helper has already paused capture.
+                if s.phase == SessionPhase::Recording {
+                    let _ = s.go(SessionInput::Pause);
+                    if let Some(a) = s.active.as_mut() {
+                        a.clock.pause(now);
+                    }
+                }
+                s.warning = Some(format!("{reason} Recording is paused — resume to continue, or stop to save."));
+            }
+            TrackKind::SystemAudio => {
+                s.warning = Some(reason);
+            }
+        }
+    }
+    emit(state).await;
+}
+
+/// Stop, finalize tracks and open review. Returns the project directory.
+pub async fn stop(state: &Arc<AppState>) -> AppResult<PathBuf> {
+    let session_id = {
+        let mut s = state.session.lock().await;
+        match s.phase {
+            SessionPhase::Recording | SessionPhase::Paused => {}
+            SessionPhase::Countdown | SessionPhase::Preparing => {
+                drop(s);
+                cancel_countdown(state).await?;
+                return Err(AppError::new("cancelled", "Nothing was recorded."));
+            }
+            _ => return Err(AppError::new("sessionState", "Nothing is recording.")),
+        }
+        s.go(SessionInput::Stop)?;
+        s.active.as_ref().map(|a| a.manifest.session_id.clone()).unwrap_or_default()
+    };
+    emit(state).await;
+    windows::close_toolbar(&state.app);
+    let result: AppResult<StopResult> = match state.helper().await {
+        Ok(h) => h.call(Request::StopSession { session_id }).await,
+        Err(e) => Err(e),
+    };
+    let dir = finalize(state, result.as_ref().ok()).await?;
+    if let Err(e) = result {
+        let mut s = state.session.lock().await;
+        s.warning = Some(format!("The recording was saved, but finishing reported a problem: {}", e.message));
+    }
+    emit(state).await;
+    windows::show_main(&state.app, Some(&dir));
+    Ok(dir)
+}
+
+/// Turn the active project's segments into track files and mark it ready (or recovered).
+async fn finalize(state: &Arc<AppState>, result: Option<&StopResult>) -> AppResult<PathBuf> {
+    let mut active = {
+        let mut s = state.session.lock().await;
+        s.active.take().ok_or_else(|| AppError::new("sessionState", "No active session."))?
+    };
+    if let Some(t) = active.countdown_task.take() {
+        t.abort();
+    }
+    let dir = active.project.dir.clone();
+    let project = Project { dir: dir.clone() };
+    let edits = active.edits.clone();
+    let mut manifest = active.manifest.clone();
+    let pauses = active.clock.pauses().to_vec();
+    let result = result.cloned();
+    let outcome = tokio::task::spawn_blocking(move || -> AppResult<Manifest> {
+        project.write_edits(&edits)?;
+        match result {
+            Some(r) => {
+                let _ = project.append_journal(&JournalEntry::Stopped { active_nanos: r.active_nanos });
+                manifest.tracks.clear();
+                for t in &r.tracks {
+                    let joined = project.finalize_track(t.kind)?;
+                    manifest.tracks.push(TrackRecord {
+                        kind: t.kind,
+                        file: joined.map(|_| Project::final_track_rel(t.kind)),
+                        segments: t.segments,
+                        duration_nanos: t.duration_nanos,
+                        start_offset_nanos: t.start_offset_nanos,
+                        dropped_frames: t.dropped_frames,
+                    });
+                }
+                manifest.duration_nanos = r.active_nanos;
+                manifest.pauses = pauses;
+                manifest.state = ProjectState::Ready;
+                project.write_manifest(&manifest)?;
+                let _ = project.append_journal(&JournalEntry::Finalized);
+                Ok(manifest)
+            }
+            None => project.recover(SEGMENT_SECONDS).map_err(Into::into),
+        }
+    })
+    .await
+    .map_err(|e| AppError::new("internal", e.to_string()))?;
+
+    let mut s = state.session.lock().await;
+    match outcome {
+        Ok(_) => {
+            let _ = s.go(SessionInput::Finalized);
+            s.last_project = Some(dir.clone());
+            Ok(dir)
+        }
+        Err(e) => {
+            s.phase = SessionPhase::Failed;
+            s.error = Some(e.clone());
+            Err(e)
+        }
+    }
+}
+
+/// Something went wrong mid-session: keep what was committed.
+pub async fn abort(state: &Arc<AppState>, error: Option<AppError>) -> AppResult<()> {
+    let phase = state.session.lock().await.phase;
+    if matches!(phase, SessionPhase::Countdown | SessionPhase::Preparing) {
+        cancel_countdown(state).await?;
+    } else if phase.is_capturing() || phase == SessionPhase::Finalizing {
+        let _ = state.session.lock().await.go(SessionInput::Fail);
+        windows::close_toolbar(&state.app);
+        let dir = finalize(state, None).await.ok();
+        let mut s = state.session.lock().await;
+        s.phase = SessionPhase::Failed;
+        s.error = error.or(Some(AppError::new("sessionFailed", "Recording stopped unexpectedly. What was captured has been saved.")));
+        drop(s);
+        windows::show_main(&state.app, dir.as_deref());
+    }
+    emit(state).await;
+    Ok(())
+}
+
+/// Called when Completed/Failed is acknowledged by the UI.
+pub async fn reset(state: &Arc<AppState>) {
+    {
+        let mut s = state.session.lock().await;
+        if matches!(s.phase, SessionPhase::Completed | SessionPhase::Failed) {
+            let _ = s.go(SessionInput::Reset);
+        }
+        s.error = None;
+        s.warning = None;
+    }
+    emit(state).await;
+}
