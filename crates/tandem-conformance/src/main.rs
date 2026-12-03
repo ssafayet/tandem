@@ -277,6 +277,8 @@ fn main() {
             points: (0..=10)
                 .map(|i| InkPoint { x: 0.2 + 0.06 * i as f64, y: 0.2 + 0.06 * i as f64, t_nanos: i * 100_000_000 })
                 .collect(),
+            persistent: false,
+            cleared_nanos: None,
         }];
         let plan = build_render_plan(PlanInput {
             media,

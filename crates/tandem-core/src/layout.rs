@@ -635,7 +635,27 @@ mod tests {
             color: "#7c5cff".into(),
             width: 0.004,
             points: vec![InkPoint { x: 0.1, y: 0.1, t_nanos: from }, InkPoint { x: 0.2, y: 0.2, t_nanos: to }],
+            persistent: false,
+            cleared_nanos: None,
         }
+    }
+
+    #[test]
+    fn locked_ink_stays_until_cleared_and_clears_cut_fading_ink() {
+        use tandem_protocol::{clear_ink, INK_FADE_NANOS};
+        let s = 1_000_000_000;
+        let locked = InkStroke { persistent: true, ..stroke("locked", s, 2 * s) };
+        assert_eq!(locked.opacity_at(60 * s), 1.0);
+        assert_eq!(locked.gone_nanos(), i64::MAX);
+        let mut all = vec![locked, stroke("fading", 9 * s, 9 * s + 1), stroke("later", 20 * s, 21 * s)];
+        clear_ink(&mut all, 10 * s);
+        assert_eq!(all[0].cleared_nanos, Some(10 * s));
+        assert_eq!(all[1].cleared_nanos, Some(10 * s)); // cut short of its 3 s hold
+        assert_eq!(all[2].cleared_nanos, None); // not drawn yet
+        assert_close(all[0].opacity_at(10 * s + INK_FADE_NANOS / 2), 0.5);
+        assert_eq!(all[0].gone_nanos(), 10 * s + INK_FADE_NANOS);
+        // Trimming moves the clear with the stroke.
+        assert_eq!(all[0].shifted(-5 * s).cleared_nanos, Some(5 * s));
     }
 
     #[test]

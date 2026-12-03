@@ -304,11 +304,22 @@ struct InkStroke: Codable {
     /// Fraction of the screen source's height.
     var width: Double
     var points: [InkPoint]
+    /// Lock mode: stays until cleared. Absent in older plans.
+    var persistent: Bool?
+    var clearedNanos: Int64?
+
+    /// Nil when the stroke never fades (locked and not cleared).
+    var fadeStart: Int64? {
+        let natural = persistent == true ? nil : points.last.map { $0.tNanos + inkHoldNanos }
+        switch (natural, clearedNanos) {
+        case let (n?, c?): return min(n, c)
+        case let (n, c): return n ?? c
+        }
+    }
 
     func opacity(at t: Int64) -> Double {
-        guard let first = points.first, let last = points.last, t >= first.tNanos else { return 0 }
-        let fadeStart = last.tNanos + inkHoldNanos
-        if t <= fadeStart { return 1 }
+        guard let first = points.first, t >= first.tNanos else { return 0 }
+        guard let fadeStart, t > fadeStart else { return 1 }
         return min(max(1 - Double(t - fadeStart) / Double(inkFadeNanos), 0), 1)
     }
 

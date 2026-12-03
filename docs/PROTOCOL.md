@@ -71,8 +71,10 @@ screen source frame (top-left origin) and carry output-timeline times. For an ou
 an exporter must:
 
 1. take the screen layer from `layers(at: t)`; with no screen layer, draw no ink;
-2. draw only strokes whose `opacity(at: t)` is above zero: 1 from the first point until 3 s after
-   the last, then linearly to 0 over 0.6 s;
+2. draw only strokes whose `opacity(at: t)` is above zero: 1 from the first point until the fade
+   start, then linearly to 0 over 0.6 s. The fade starts 3 s after the last point, or at
+   `clearedNanos` if that is sooner; a `persistent` (locked) stroke has no 3 s limit and only
+   fades once cleared;
 3. use the first `visiblePoints(at: t)` points (those with time ≤ `t`), so strokes appear as drawn;
 4. map each point through the screen layer: `dst + (p − src) / src.size × dst.size`;
 5. clip to the screen layer's rounded rectangle and stroke quadratic curves through the midpoints

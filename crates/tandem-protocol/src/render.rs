@@ -202,6 +202,13 @@ pub struct InkStroke {
     pub width: f64,
     /// Sorted by time.
     pub points: Vec<InkPoint>,
+    /// Drawn in "lock" mode: stays on screen until cleared instead of fading on its own.
+    #[serde(default)]
+    pub persistent: bool,
+    /// When a clear removed it from the screen; it fades out from that moment.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cleared_nanos: Option<i64>,
 }
 
 impl InkStroke {
@@ -213,9 +220,19 @@ impl InkStroke {
         self.points.last().map_or(0, |p| p.t_nanos)
     }
 
-    /// Last time at which any of the stroke is visible.
+    /// When the fade-out begins: 3 s after the last point, or at a clear if that comes first.
+    /// A persistent stroke only fades when cleared; `None` means it never does.
+    pub fn fade_start_nanos(&self) -> Option<i64> {
+        let natural = (!self.persistent).then(|| self.end_nanos() + INK_HOLD_NANOS);
+        match (natural, self.cleared_nanos) {
+            (Some(n), Some(c)) => Some(n.min(c)),
+            (n, c) => n.or(c),
+        }
+    }
+
+    /// Last time at which any of the stroke is visible (`i64::MAX` if it never goes).
     pub fn gone_nanos(&self) -> i64 {
-        self.end_nanos() + INK_HOLD_NANOS + INK_FADE_NANOS
+        self.fade_start_nanos().map_or(i64::MAX, |f| f.saturating_add(INK_FADE_NANOS))
     }
 
     /// Stroke opacity at `t` before the tool's own alpha: 0 before it starts and after it fades.
@@ -223,11 +240,9 @@ impl InkStroke {
         if self.points.is_empty() || t < self.start_nanos() {
             return 0.0;
         }
-        let fade_start = self.end_nanos() + INK_HOLD_NANOS;
-        if t <= fade_start {
-            1.0
-        } else {
-            (1.0 - (t - fade_start) as f64 / INK_FADE_NANOS as f64).clamp(0.0, 1.0)
+        match self.fade_start_nanos() {
+            Some(f) if t > f => (1.0 - (t - f) as f64 / INK_FADE_NANOS as f64).clamp(0.0, 1.0),
+            _ => 1.0,
         }
     }
 
@@ -247,7 +262,17 @@ impl InkStroke {
     pub fn shifted(&self, offset: i64) -> InkStroke {
         InkStroke {
             points: self.points.iter().map(|p| InkPoint { t_nanos: p.t_nanos + offset, ..*p }).collect(),
+            cleared_nanos: self.cleared_nanos.map(|c| c + offset),
             ..self.clone()
+        }
+    }
+}
+
+/// A clear at `at`: every stroke still on screen then starts fading out.
+pub fn clear_ink(strokes: &mut [InkStroke], at: i64) {
+    for k in strokes.iter_mut() {
+        if k.cleared_nanos.is_none() && k.start_nanos() <= at && k.gone_nanos() > at {
+            k.cleared_nanos = Some(at);
         }
     }
 }

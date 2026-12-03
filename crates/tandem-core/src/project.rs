@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, Utc};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use tandem_protocol::{AudioMix, InkStroke, TrackKind, TIME_BASE};
+use tandem_protocol::{clear_ink, AudioMix, InkStroke, TrackKind, TIME_BASE};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -247,6 +247,8 @@ pub enum JournalEntry {
     Resumed { active_nanos: i64 },
     Composition(CompositionEvent),
     Ink(InkStroke),
+    /// Everything drawn so far was cleared from the screen at this active time.
+    InkCleared { at_nanos: i64 },
     Stopped { active_nanos: i64 },
     Finalized,
 }
@@ -316,13 +318,16 @@ impl Project {
                 return f.strokes;
             }
         }
-        self.journal()
-            .into_iter()
-            .filter_map(|e| match e {
-                JournalEntry::Ink(k) => Some(k),
-                _ => None,
-            })
-            .collect()
+        // Replay in order so each clear applies to what was on screen at that moment.
+        let mut strokes = Vec::new();
+        for e in self.journal() {
+            match e {
+                JournalEntry::Ink(k) => strokes.push(k),
+                JournalEntry::InkCleared { at_nanos } => clear_ink(&mut strokes, at_nanos),
+                _ => {}
+            }
+        }
+        strokes
     }
 
     pub fn write_ink(&self, strokes: &[InkStroke]) -> Result<()> {
@@ -638,8 +643,12 @@ mod tests {
             color: "#ff0000".into(),
             width: 0.005,
             points: vec![tandem_protocol::InkPoint { x: 0.5, y: 0.5, t_nanos: 3 * s }],
+            persistent: true,
+            cleared_nanos: None,
         };
         p.append_journal(&JournalEntry::Ink(stroke.clone())).unwrap();
+        p.append_journal(&JournalEntry::InkCleared { at_nanos: 4 * s }).unwrap();
+        let stroke = InkStroke { cleared_nanos: Some(4 * s), ..stroke };
         // Torn final journal line.
         let mut f = OpenOptions::new().append(true).open(p.dir.join(JOURNAL)).unwrap();
         f.write_all(b"{\"type\":\"seg").unwrap();
@@ -669,7 +678,15 @@ mod tests {
         let e = p.edits().unwrap();
         assert_eq!(e.ink, InkEdits::default());
 
-        let k = |id: &str| InkStroke { id: id.into(), tool: tandem_protocol::InkTool::Highlighter, color: "#ffffff".into(), width: 0.01, points: vec![] };
+        let k = |id: &str| InkStroke {
+            id: id.into(),
+            tool: tandem_protocol::InkTool::Highlighter,
+            color: "#ffffff".into(),
+            width: 0.01,
+            points: vec![],
+            persistent: false,
+            cleared_nanos: None,
+        };
         let strokes = vec![k("a"), k("b")];
         let only_b = InkEdits { hidden: false, removed: vec!["a".into()] };
         assert_eq!(only_b.visible(&strokes), vec![k("b")]);
