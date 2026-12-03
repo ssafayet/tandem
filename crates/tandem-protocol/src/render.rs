@@ -3,7 +3,8 @@
 //! Renderers do **no layout logic**. For each output time they pick the active keyframe,
 //! linearly interpolate rectangles during `transition_nanos`, and draw:
 //! background, then each layer in order: `src` crop of the source frame → `dst` rectangle,
-//! with rounded corners and optional horizontal mirroring.
+//! with rounded corners and optional horizontal mirroring, and finally the ink strokes
+//! visible at that time, mapped through the screen layer (see [`InkStroke`]).
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -113,6 +114,10 @@ pub struct RenderPlan {
     /// Sorted by `at_nanos`; the first is at 0.
     pub keyframes: Vec<Keyframe>,
     pub audio: AudioMix,
+    /// Drawings made over the screen, on the output timeline. Drawn last, on top of the
+    /// screen layer only.
+    #[serde(default)]
+    pub ink: Vec<InkStroke>,
 }
 
 impl RenderPlan {
@@ -149,6 +154,101 @@ impl RenderPlan {
             }
         }
         out
+    }
+}
+
+/// How long a finished stroke stays fully visible before fading.
+pub const INK_HOLD_NANOS: i64 = 3_000_000_000;
+/// How long the fade-out takes.
+pub const INK_FADE_NANOS: i64 = 600_000_000;
+/// Opacity of the highlighter; the pen is opaque.
+pub const INK_HIGHLIGHTER_ALPHA: f64 = 0.4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum InkTool {
+    Pen,
+    Highlighter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkPoint {
+    /// Normalized to the screen source frame, origin top-left.
+    pub x: f64,
+    pub y: f64,
+    #[ts(type = "number")]
+    pub t_nanos: i64,
+}
+
+/// A freehand stroke drawn over the screen while recording.
+///
+/// Renderers map points through the screen layer at the current time
+/// (`dst + (p − src) / src.size × dst.size`), clip to that layer's rounded rectangle, and
+/// stroke the points joined by quadratic curves through their midpoints, with round caps and
+/// joins. Points appear as they were drawn (`visible_points`) and the whole stroke fades
+/// together (`opacity_at`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkStroke {
+    pub id: String,
+    pub tool: InkTool,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Line width as a fraction of the screen source's height.
+    pub width: f64,
+    /// Sorted by time.
+    pub points: Vec<InkPoint>,
+}
+
+impl InkStroke {
+    pub fn start_nanos(&self) -> i64 {
+        self.points.first().map_or(0, |p| p.t_nanos)
+    }
+
+    pub fn end_nanos(&self) -> i64 {
+        self.points.last().map_or(0, |p| p.t_nanos)
+    }
+
+    /// Last time at which any of the stroke is visible.
+    pub fn gone_nanos(&self) -> i64 {
+        self.end_nanos() + INK_HOLD_NANOS + INK_FADE_NANOS
+    }
+
+    /// Stroke opacity at `t` before the tool's own alpha: 0 before it starts and after it fades.
+    pub fn opacity_at(&self, t: i64) -> f64 {
+        if self.points.is_empty() || t < self.start_nanos() {
+            return 0.0;
+        }
+        let fade_start = self.end_nanos() + INK_HOLD_NANOS;
+        if t <= fade_start {
+            1.0
+        } else {
+            (1.0 - (t - fade_start) as f64 / INK_FADE_NANOS as f64).clamp(0.0, 1.0)
+        }
+    }
+
+    /// How many leading points have been drawn by `t`.
+    pub fn visible_points(&self, t: i64) -> usize {
+        self.points.partition_point(|p| p.t_nanos <= t)
+    }
+
+    pub fn alpha(&self) -> f64 {
+        match self.tool {
+            InkTool::Pen => 1.0,
+            InkTool::Highlighter => INK_HIGHLIGHTER_ALPHA,
+        }
+    }
+
+    /// The same stroke `offset` later on the timeline.
+    pub fn shifted(&self, offset: i64) -> InkStroke {
+        InkStroke {
+            points: self.points.iter().map(|p| InkPoint { t_nanos: p.t_nanos + offset, ..*p }).collect(),
+            ..self.clone()
+        }
     }
 }
 
