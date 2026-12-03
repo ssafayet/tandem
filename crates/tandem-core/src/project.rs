@@ -202,7 +202,7 @@ pub struct InkEdits {
 
 impl InkEdits {
     /// The strokes that should be drawn.
-    pub fn visible<'a>(&self, strokes: &'a [InkStroke]) -> Vec<InkStroke> {
+    pub fn visible(&self, strokes: &[InkStroke]) -> Vec<InkStroke> {
         if self.hidden {
             return Vec::new();
         }
