@@ -1,0 +1,118 @@
+//! Window management. Every Tandem window belongs to the app process, which the helper
+//! excludes from capture, so none of them can appear in a recording.
+
+use std::path::Path;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Navigate {
+    route: &'static str,
+    dir: Option<String>,
+}
+
+pub fn show_main(app: &AppHandle, review: Option<&Path>) {
+    let app2 = app.clone();
+    let review = review.map(|p| p.to_string_lossy().into_owned());
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app2.get_webview_window("main") {
+            if let Some(dir) = review {
+                let _ = w.emit("navigate", Navigate { route: "review", dir: Some(dir) });
+            }
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    });
+}
+
+pub fn hide_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(label) {
+        return Some(existing);
+    }
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#/{route}").into()))
+        .title("Tandem")
+        .inner_size(w, h)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()
+        .map_err(|e| eprintln!("[tandem] cannot open {label}: {e}"))
+        .ok()
+}
+
+pub fn show_countdown(app: &AppHandle) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = overlay(&app2, "countdown", "countdown", 220.0, 220.0) {
+            let _ = w.center();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    });
+}
+
+pub fn close_countdown(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("countdown") {
+        let _ = w.close();
+    }
+}
+
+const TOOLBAR_W: f64 = 380.0;
+const TOOLBAR_H: f64 = 64.0;
+
+pub fn show_toolbar(app: &AppHandle) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = overlay(&app2, "toolbar", "toolbar", TOOLBAR_W, TOOLBAR_H) else { return };
+        if let Ok(Some(monitor)) = w.primary_monitor() {
+            let scale = monitor.scale_factor();
+            let size = monitor.size().to_logical::<f64>(scale);
+            let pos = monitor.position().to_logical::<f64>(scale);
+            let x = pos.x + (size.width - TOOLBAR_W) / 2.0;
+            let y = pos.y + size.height - TOOLBAR_H - 96.0;
+            let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+        }
+        let _ = w.show();
+    });
+}
+
+/// Grow or shrink the toolbar window to fit its layout panel, keeping the toolbar itself
+/// where it is: the panel opens upwards, kept below the menu bar.
+pub fn resize_toolbar(app: &AppHandle, panel_height: f64) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = app2.get_webview_window("toolbar") else { return };
+        let Ok(scale) = w.scale_factor() else { return };
+        let (Ok(pos), Ok(size)) = (w.outer_position(), w.inner_size()) else { return };
+        let pos = pos.to_logical::<f64>(scale);
+        let size = size.to_logical::<f64>(scale);
+        let new_h = TOOLBAR_H + panel_height.clamp(0.0, 600.0).round();
+        let mut y = pos.y + size.height - new_h;
+        if let Ok(Some(m)) = w.current_monitor() {
+            let top = m.position().to_logical::<f64>(scale).y + 28.0;
+            y = y.max(top);
+        }
+        let _ = w.set_size(tauri::LogicalSize::new(TOOLBAR_W, new_h));
+        let _ = w.set_position(tauri::LogicalPosition::new(pos.x, y));
+    });
+}
+
+pub fn close_toolbar(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("toolbar") {
+        let _ = w.close();
+    }
+}

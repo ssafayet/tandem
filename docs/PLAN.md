@@ -1,0 +1,44 @@
+# Tandem — Implementation plan
+
+Tandem is a free, open-source (Apache-2.0), local-first screen + camera recorder.
+macOS first; Windows and Linux follow behind the same helper contract.
+
+Baseline spec: `Local-Screen-Camera-Recorder-Spec-v1.md` (v1.0, 3 Dec 2026). This plan records
+where we deviate and the decisions taken.
+
+## Decisions (4 Dec 2026)
+
+| Topic | Decision |
+|---|---|
+| Shell | Tauri 2 + React + TypeScript + Vite; Rust core |
+| Media | One **native helper process per platform** (`tandem-capture`), spawned by the app, spoken to over a JSON-Lines protocol on stdio. macOS helper: Swift, ScreenCaptureKit + AVFoundation |
+| Signing | No Apple Developer ID yet. Dev builds are signed with the self-signed **"Tandem Developer"** identity so macOS privacy permissions survive rebuilds. Notarization is deferred until an ID exists |
+| Brand | Purple accent. Logo = a rounded square (screen) and a circle (camera) overlapping: two sources, one recording |
+| Project format | Directory package with `.tandem` extension |
+| Portability | Everything that is not capture, encoding, OS permission or the native camera bubble lives in platform-neutral Rust or TypeScript. See `PORTING.md` |
+
+## Deviations from the spec
+
+1. **Single layout source of truth.** Layout rules (bubble size/snap/clamp, split panes, fit/crop) live
+   in `tandem-core::layout`. Renderers (web review player, native exporter) receive *resolved*
+   normalized rectangles (a `RenderPlan`) and only draw them, so review and export cannot drift.
+2. **Review player is web-rendered** (WebGL/Canvas over the per-track MP4 files) to keep it portable;
+   only export is native. Pixel equivalence is enforced by the shared `RenderPlan`.
+3. **Segment format is the porting contract.** Every backend writes fragmented-MP4 (CMAF style)
+   `init.mp4` + `seg-NNNNN.m4s` per track. Finalize/recovery (concatenation, journal) is in Rust.
+4. **Capture exclusion** uses the capture API's own exclusion list (macOS: `SCContentFilter`
+   excluding Tandem's processes), never per-window "sharing type" flags.
+5. **Layouts** add split view in both orders (screen|camera, camera|screen) and a rounded-square
+   bubble, per product direction.
+6. SQLite library index is deferred: the recordings folder is scanned directly until that proves slow.
+
+## Milestones
+
+| # | Scope | Exit |
+|---|---|---|
+| M0 | Repo, workspace, helper contract, conformance tool, app shell | App launches helper; `hello` round-trips |
+| M1 | Concurrent screen/camera/mic capture into segments, exclusion, bubble, first export | 30-min sync ≤ 80 ms; kill -9 loses ≤ 10 s; no recorder UI in output |
+| M2 | Permission onboarding, recorder panel, countdown, toolbar, pause/mute/hide, shortcuts, basic review | Repeatable walkthrough recording without dev tools |
+| M3 | Split view, system audio, trim, layout editing, library, presets, Finder actions | Finished MP4 without another tool |
+| M4 | Interruption handling, disk, endurance, a11y, signing/notarization, DMG + Homebrew | Spec §10 targets measured |
+| M5 | Windows helper, Linux helper, optional publishing | Same conformance suite passes |

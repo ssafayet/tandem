@@ -1,0 +1,18 @@
+[package]
+name = "tandem-core"
+description = "Platform-neutral Tandem logic: layout, session state, project format, recovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tandem-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

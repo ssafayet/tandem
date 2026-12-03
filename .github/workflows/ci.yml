@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core:
+    # Platform-neutral crates and the UI build on every OS we intend to support.
+    strategy:
+      matrix:
+        os: [macos-14, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p tandem-protocol -p tandem-core
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tandem/desktop typecheck
+
+  macos-helper:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build --package-path native/macos/TandemCapture -c release
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Conformance (read-only; CI has no screen permission)
+        run: cargo run -p tandem-conformance -- native/macos/TandemCapture/.build/release/tandem-capture

@@ -1,0 +1,11 @@
+[package]
+name = "tandem-protocol"
+description = "Wire contract between the Tandem core and a platform capture helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ts-rs.workspace = true

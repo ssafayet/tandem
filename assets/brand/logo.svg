@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Tandem</title>
+  <!-- Duality: a screen (rounded square) and a camera (circle) recorded as one. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B1A5C"/>
+      <stop offset="1" stop-color="#110B24"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9B7BFF"/>
+      <stop offset="1" stop-color="#6A45F5"/>
+    </linearGradient>
+    <linearGradient id="camera" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#E4DAFF"/>
+      <stop offset="1" stop-color="#B9A3FF"/>
+    </linearGradient>
+    <clipPath id="screenClip">
+      <rect x="196" y="236" width="456" height="392" rx="76"/>
+    </clipPath>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <rect x="196" y="236" width="456" height="392" rx="76" fill="url(#screen)"/>
+  <circle cx="640" cy="624" r="196" fill="url(#camera)"/>
+  <circle cx="640" cy="624" r="196" fill="#FFFFFF" clip-path="url(#screenClip)"/>
+</svg>

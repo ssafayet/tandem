@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">
+  <!-- Menu-bar template: screen outline + camera dot. macOS tints it for light/dark. -->
+  <path fill="black" fill-rule="evenodd" d="M8 5.5h12a4.5 4.5 0 0 1 4.5 4.5v3.2a9.6 9.6 0 0 0-2.4.4V10A2.1 2.1 0 0 0 20 7.9H8A2.1 2.1 0 0 0 5.9 10v9A2.1 2.1 0 0 0 8 21.1h5.1a9.6 9.6 0 0 0-.4 2.4H8A4.5 4.5 0 0 1 3.5 19v-9A4.5 4.5 0 0 1 8 5.5z"/>
+  <circle cx="23" cy="23" r="8" fill="black"/>
+</svg>
