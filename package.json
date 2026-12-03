@@ -1,0 +1,12 @@
+{
+  "name": "tandem-workspace",
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "pnpm --filter @tandem/desktop tauri dev",
+    "build": "pnpm --filter @tandem/desktop tauri build",
+    "helper": "scripts/build-helper.sh release",
+    "test": "cargo test --workspace && pnpm --filter @tandem/desktop typecheck"
+  },
+  "packageManager": "pnpm@10.18.0"
+}

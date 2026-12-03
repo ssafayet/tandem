@@ -1,0 +1,54 @@
+<p align="center"><img src="assets/brand/logo.svg" width="96" alt="Tandem logo"></p>
+
+<h1 align="center">Tandem</h1>
+
+<p align="center">A small, fast, free screen + camera recorder. Everything stays on your computer.</p>
+
+- **Two in one.** Record your screen and camera together. Show the camera as a bubble you can drag
+  anywhere, or side by side with your screen — and change it while recording or afterwards.
+- **Local and private.** No account, no uploads, no watermark, no time limit, works offline.
+- **Safe by design.** Recordings are written in 5-second checkpoints; a crash loses seconds, not the take.
+- **Tiny.** Native capture (no bundled FFmpeg) and a Tauri shell.
+
+Status: early development, macOS 14+ on Apple Silicon first. Windows and Linux will follow behind
+the same helper contract — see [docs/PORTING.md](docs/PORTING.md).
+
+## Build from source (macOS)
+
+Requirements: Xcode command-line tools (Swift 5.10+), Rust 1.80+, Node 22+, pnpm 10.
+
+```sh
+pnpm install
+scripts/build-helper.sh release     # builds + signs the Swift capture helper
+pnpm build                          # builds Tandem.app (apps/desktop/src-tauri/target/…)
+```
+
+For development: `pnpm dev`.
+
+**Signing.** macOS ties camera, microphone and screen permissions to the app's signature. Without a
+stable identity, permissions reset on every rebuild. Create a self-signed code-signing certificate
+named `Tandem Developer` in Keychain Access (Certificate Assistant → Create a Certificate →
+Code Signing), or set `TANDEM_SIGN_IDENTITY` to your own identity.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `apps/desktop/src` | React + TypeScript UI |
+| `apps/desktop/src-tauri` | Tauri shell, session controller, library, export orchestration |
+| `crates/tandem-core` | Layout rules, session state machine, project format, recovery (platform-neutral) |
+| `crates/tandem-protocol` | Contract between the app and a platform capture helper |
+| `crates/tandem-conformance` | Test driver every capture helper must pass |
+| `native/macos/TandemCapture` | macOS helper: ScreenCaptureKit + AVFoundation |
+| `docs/` | Plan, protocol, porting guide |
+
+## Tests
+
+```sh
+cargo test --workspace
+cargo run -p tandem-conformance -- apps/desktop/src-tauri/binaries/tandem-capture-aarch64-apple-darwin
+```
+
+## License
+
+Apache-2.0. Commercial use is welcome; there is no paid tier.
