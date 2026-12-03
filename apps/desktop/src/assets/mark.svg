@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Tandem mark</title>
+  <defs>
+    <clipPath id="s"><rect x="6" y="10" width="34" height="29" rx="6"/></clipPath>
+  </defs>
+  <rect x="6" y="10" width="34" height="29" rx="6" fill="#7C5CFF"/>
+  <circle cx="40" cy="39" r="15" fill="#C9B8FF"/>
+  <circle cx="40" cy="39" r="15" fill="#FFFFFF" clip-path="url(#s)"/>
+</svg>
