@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Camera, CameraOff, LayoutPanelLeft, Mic, MicOff, Pause, Play } from "lucide-react";
+import { AlertTriangle, Camera, CameraOff, LayoutPanelLeft, Mic, MicOff, Pause, Pen, Play } from "lucide-react";
 import { api } from "../lib/api";
 import { liveActiveNanos, useApp } from "../lib/store";
 import { formatDuration, prettyShortcut } from "../lib/format";
@@ -165,6 +165,17 @@ export function Toolbar() {
               <LayoutPanelLeft size={17} />
             </button>
           </>
+        )}
+        {session.canDraw && (
+          <button
+            className={`tb ${session.drawing ? "on" : ""}`}
+            title={`${session.drawing ? "Stop drawing" : "Draw on screen"} (${sc ? prettyShortcut(sc.draw) : ""})`}
+            aria-label={session.drawing ? "Stop drawing" : "Draw on screen"}
+            aria-pressed={session.drawing}
+            onClick={() => api.setDrawing(!session.drawing)}
+          >
+            <Pen size={17} />
+          </button>
         )}
         <div className="sep" />
         <button className="stop" onClick={() => api.stopRecording()} title={`Stop and save (${sc ? prettyShortcut(sc.record) : ""})`}>

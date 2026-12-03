@@ -110,6 +110,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             ["pause", "Pause / resume"],
             ["mute", "Mute microphone"],
             ["camera", "Show / hide camera"],
+            ["draw", "Draw on screen"],
           ] as [keyof Shortcuts, string][]).map(([k, label]) => (
             <div className="row" key={k}>
               <span className="grow">{label}</span>

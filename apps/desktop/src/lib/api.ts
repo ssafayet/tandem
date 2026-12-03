@@ -16,6 +16,8 @@ import type { ProjectDetail } from "../bindings/ProjectDetail";
 import type { Edits } from "../bindings/Edits";
 import type { RenderPlan } from "../bindings/RenderPlan";
 import type { ExportUpdate } from "../bindings/ExportUpdate";
+import type { InkStrokeInput } from "../bindings/InkStrokeInput";
+import type { InkLayout } from "../bindings/InkLayout";
 
 export function isAppError(e: unknown): e is AppError {
   return typeof e === "object" && e !== null && "code" in e && "message" in e;
@@ -46,6 +48,9 @@ export const api = {
   stopRecording: () => invoke<string>("stop_recording"),
   setMicMuted: (muted: boolean) => invoke<void>("set_mic_muted", { muted }),
   setComposition: (composition: Composition) => invoke<void>("set_composition", { composition }),
+  setDrawing: (on: boolean) => invoke<void>("set_drawing", { on }),
+  addInkStroke: (stroke: InkStrokeInput) => invoke<void>("add_ink_stroke", { stroke }),
+  inkLayout: () => invoke<InkLayout>("ink_layout"),
   dismissSession: () => invoke<void>("dismiss_session"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   getProject: (dir: string) => invoke<ProjectDetail>("get_project", { dir }),

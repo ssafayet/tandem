@@ -12,6 +12,7 @@ import { Review } from "./views/Review";
 import { Library } from "./views/Library";
 import { SettingsPanel } from "./views/SettingsPanel";
 import { Countdown, Toolbar } from "./views/Overlays";
+import { InkOverlay } from "./views/InkOverlay";
 
 type Route = { name: "onboarding" } | { name: "recorder" } | { name: "library" } | { name: "review"; dir: string };
 
@@ -104,12 +105,13 @@ function MainApp() {
   );
 }
 
-function OverlayApp({ kind }: { kind: "toolbar" | "countdown" }) {
+function OverlayApp({ kind }: { kind: "toolbar" | "countdown" | "ink" }) {
   const init = useApp((s) => s.init);
   useEffect(() => {
     document.body.classList.add("transparent");
     void init();
   }, [init]);
+  if (kind === "ink") return <InkOverlay />;
   return kind === "toolbar" ? <Toolbar /> : <Countdown />;
 }
 
@@ -117,6 +119,6 @@ const hash = window.location.hash.replace(/^#\/?/, "");
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 root.render(
   <React.StrictMode>
-    {hash === "toolbar" || hash === "countdown" ? <OverlayApp kind={hash} /> : <MainApp />}
+    {hash === "toolbar" || hash === "countdown" || hash === "ink" ? <OverlayApp kind={hash} /> : <MainApp />}
   </React.StrictMode>,
 );

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, Check, Copy, Download, FolderOpen, Pause, Play, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, Copy, Download, FolderOpen, Highlighter, Pause, Pen, Play, Undo2 } from "lucide-react";
 import { api, errorMessage, events, fileUrl } from "../lib/api";
 import { cameraRectAt, drawFrame } from "../lib/render";
 import { formatDuration, formatPrecise } from "../lib/format";
@@ -412,6 +412,45 @@ export function Review({ dir }: { dir: string }) {
               <div className="hstack">
                 <span className="grow">Mirror camera in export</span>
                 <Switch label="Mirror camera in export" checked={comp.mirrorCamera} onChange={(v) => setComp({ mirrorCamera: v })} />
+              </div>
+            </div>
+          )}
+          {files.screen && detail.ink.length > 0 && (
+            <div className="section">
+              <h3>Drawings</h3>
+              <div className="card pad stack" style={{ gap: 10 }}>
+                <div className="hstack">
+                  <span className="grow">Show drawings</span>
+                  <Switch label="Show drawings" checked={!edits.ink.hidden} onChange={(v) => change({ ...edits, ink: { ...edits.ink, hidden: !v } })} />
+                </div>
+                {!edits.ink.hidden && (
+                  <ul className="ink-list" aria-label="Drawings">
+                    {detail.ink.map((k) => {
+                      const removed = edits.ink.removed.includes(k.id);
+                      const at = k.points[0]?.tNanos ?? 0;
+                      return (
+                        <li key={k.id} className={removed ? "removed" : ""}>
+                          <button className="ink-row" onClick={() => seek(at)} title="Go to this drawing">
+                            {k.tool === "pen" ? <Pen size={13} /> : <Highlighter size={13} />}
+                            <i className="ink-dot" style={{ background: k.color }} />
+                            <span className="mono">{formatDuration(at)}</span>
+                          </button>
+                          <button
+                            className="btn ghost small"
+                            onClick={() =>
+                              change({
+                                ...edits,
+                                ink: { ...edits.ink, removed: removed ? edits.ink.removed.filter((id) => id !== k.id) : [...edits.ink.removed, k.id] },
+                              })
+                            }
+                          >
+                            {removed ? "Restore" : "Remove"}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             </div>
           )}

@@ -3,6 +3,8 @@
 import type { RenderPlan } from "../bindings/RenderPlan";
 import type { Layer } from "../bindings/Layer";
 import type { NRect } from "../bindings/NRect";
+import type { InkStroke } from "../bindings/InkStroke";
+import { drawInk } from "./ink";
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
@@ -56,7 +58,10 @@ const fromVideo = (v?: HTMLVideoElement | null): Drawable | null =>
   v && v.readyState >= 2 && v.videoWidth > 0 ? { image: v, width: v.videoWidth, height: v.videoHeight } : null;
 
 export function drawFrame(ctx: CanvasRenderingContext2D, plan: RenderPlan, tNanos: number, src: FrameSources) {
-  drawLayers(ctx, plan.background, layersAt(plan, tNanos), { screen: fromVideo(src.screen), camera: fromVideo(src.camera) });
+  drawLayers(ctx, plan.background, layersAt(plan, tNanos), { screen: fromVideo(src.screen), camera: fromVideo(src.camera) }, {
+    strokes: plan.ink,
+    t: tNanos,
+  });
 }
 
 export function drawLayers(
@@ -64,6 +69,7 @@ export function drawLayers(
   background: string,
   layers: Layer[],
   src: { screen?: Drawable | null; camera?: Drawable | null },
+  ink?: { strokes: InkStroke[]; t: number },
 ) {
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
@@ -99,6 +105,9 @@ export function drawLayers(
     }
     ctx.restore();
   }
+  // Ink sits on the screen and follows it through layout transitions.
+  const screen = layers.find((l) => l.source === "screen" && l.opacity > 0.001);
+  if (ink && ink.strokes.length > 0 && screen) drawInk(ctx, ink.strokes, screen, ink.t);
   ctx.restore();
 }
 
