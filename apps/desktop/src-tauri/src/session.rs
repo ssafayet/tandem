@@ -13,7 +13,7 @@ use tauri::Emitter;
 use ts_rs::TS;
 
 use crate::error::{AppError, AppResult};
-use crate::settings::{RecordingMode, Settings};
+use crate::settings::{DrawMode, RecordingMode, Settings};
 use crate::state::AppState;
 use crate::windows;
 
@@ -37,6 +37,8 @@ pub struct SessionSnapshot {
     pub can_draw: bool,
     /// The ink overlay has the mouse.
     pub drawing: bool,
+    /// Locked drawings are on screen and can be cleared.
+    pub can_clear: bool,
     pub warning: Option<String>,
     pub error: Option<AppError>,
 }
@@ -152,6 +154,7 @@ impl SessionController {
             composition: a.map_or(settings.composition, |a| a.composition),
             can_draw: a.map_or(false, |a| a.ink_target.is_some()),
             drawing: self.drawing,
+            can_clear: a.map_or(false, |a| a.ink.iter().any(|k| k.persistent && k.cleared_nanos.is_none())),
             warning: self.warning.clone(),
             error: self.error.clone(),
         }
@@ -873,16 +876,39 @@ pub async fn add_ink_stroke(state: &Arc<AppState>, input: InkStrokeInput) -> App
         return Ok(()); // finished after Stop: nothing to attach it to
     }
     let Some(a) = s.active.as_mut() else { return Ok(()) };
-    let stroke = stamp_stroke(input, a.clock.active(now), uuid::Uuid::new_v4().to_string());
+    let persistent = state.settings().draw_mode == DrawMode::Lock;
+    let stroke = stamp_stroke(input, a.clock.active(now), uuid::Uuid::new_v4().to_string(), persistent);
     if stroke.points.is_empty() {
         return Ok(());
     }
     a.project.append_journal(&JournalEntry::Ink(stroke.clone()))?;
     a.ink.push(stroke);
+    drop(s);
+    if persistent {
+        emit(state).await; // the toolbar offers Clear
+    }
     Ok(())
 }
 
-fn stamp_stroke(input: InkStrokeInput, active_now: i64, id: String) -> InkStroke {
+/// Clear every drawing on screen now; they fade out in the video from this moment.
+pub async fn clear_ink(state: &Arc<AppState>) -> AppResult<()> {
+    {
+        let mut s = state.session.lock().await;
+        let now = state.now();
+        if !s.phase.is_capturing() {
+            return Ok(());
+        }
+        let Some(a) = s.active.as_mut() else { return Ok(()) };
+        let at = a.clock.active(now);
+        a.project.append_journal(&JournalEntry::InkCleared { at_nanos: at })?;
+        tandem_protocol::clear_ink(&mut a.ink, at);
+    }
+    let _ = state.app.emit("ink-cleared", ());
+    emit(state).await;
+    Ok(())
+}
+
+fn stamp_stroke(input: InkStrokeInput, active_now: i64, id: String, persistent: bool) -> InkStroke {
     let last_ms = input.points.last().map_or(0.0, |p| p.ms);
     let mut prev = 0_i64;
     let points = input
@@ -900,7 +926,7 @@ fn stamp_stroke(input: InkStrokeInput, active_now: i64, id: String) -> InkStroke
     } else {
         "#7c5cff".to_string()
     };
-    InkStroke { id, tool: input.tool, color, width: input.width.clamp(0.0005, 0.1), points }
+    InkStroke { id, tool: input.tool, color, width: input.width.clamp(0.0005, 0.1), points, persistent, cleared_nanos: None }
 }
 
 #[cfg(test)]
@@ -920,7 +946,7 @@ mod tests {
                 InkPointInput { x: 0.3, y: 0.3, ms: 1500.0 },
             ],
         };
-        let k = stamp_stroke(input, 10_000_000_000, "a".into());
+        let k = stamp_stroke(input, 10_000_000_000, "a".into(), false);
         let t: Vec<i64> = k.points.iter().map(|p| p.t_nanos).collect();
         assert_eq!(t, [9_500_000_000, 9_750_000_000, 10_000_000_000]);
         assert_eq!(k.color, "#FF2D55");
@@ -934,7 +960,8 @@ mod tests {
             width: 5.0,
             points: vec![InkPointInput { x: 0.0, y: 0.0, ms: 0.0 }, InkPointInput { x: 1.0, y: 1.0, ms: 2000.0 }],
         };
-        let k = stamp_stroke(input, 500_000_000, "b".into());
+        let k = stamp_stroke(input, 500_000_000, "b".into(), true);
+        assert!(k.persistent);
         assert_eq!(k.points[0].t_nanos, 0);
         assert_eq!(k.points[1].t_nanos, 500_000_000);
         assert_eq!(k.color, "#7c5cff");

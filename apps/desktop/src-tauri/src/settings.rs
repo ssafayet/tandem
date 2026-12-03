@@ -17,6 +17,20 @@ pub enum RecordingMode {
     CameraOnly,
 }
 
+/// How drawing on screen behaves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum DrawMode {
+    /// The shortcut or pen button turns drawing on and off; strokes fade after a few seconds.
+    #[default]
+    Toggle,
+    /// Drawing is on only while the shortcut is held; strokes fade.
+    Hold,
+    /// Turns on and off like `Toggle`, but strokes stay until cleared.
+    Lock,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
@@ -61,6 +75,7 @@ pub struct Settings {
     pub max_short_edge: u32,
     pub fps: u32,
     pub shortcuts: Shortcuts,
+    pub draw_mode: DrawMode,
 }
 
 impl Default for Settings {
@@ -82,6 +97,7 @@ impl Default for Settings {
             max_short_edge: 1080,
             fps: 30,
             shortcuts: Shortcuts::default(),
+            draw_mode: DrawMode::default(),
         }
     }
 }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Highlighter, Pen } from "lucide-react";
-import { api } from "../lib/api";
+import { Check, Eraser, Highlighter, Pen } from "lucide-react";
+import { api, events } from "../lib/api";
 import { useApp } from "../lib/store";
 import { prettyShortcut } from "../lib/format";
-import { INK_COLORS, INK_FADE_NANOS, INK_HOLD_NANOS, INK_WIDTH_PT, toolAlpha, tracePath } from "../lib/ink";
+import { fadeStart, INK_COLORS, INK_FADE_NANOS, INK_HOLD_NANOS, INK_WIDTH_PT, toolAlpha, tracePath } from "../lib/ink";
 import type { InkLayout } from "../bindings/InkLayout";
 import type { InkTool } from "../bindings/InkTool";
+import type { DrawMode } from "../bindings/DrawMode";
 
 type LocalStroke = {
   tool: InkTool;
@@ -14,7 +15,19 @@ type LocalStroke = {
   pts: { x: number; y: number; ms: number }[];
   /** performance.now() when the pen lifted; null while drawing. */
   endMs: number | null;
+  /** Lock mode: stays until cleared. */
+  persistent: boolean;
+  clearMs: number | null;
 };
+
+const MODES: { value: DrawMode; label: string; hint: string }[] = [
+  { value: "toggle", label: "Draw", hint: "Drawings fade after a few seconds." },
+  { value: "hold", label: "Hold", hint: "Draw while holding the shortcut; drawings fade." },
+  { value: "lock", label: "Lock", hint: "Drawings stay until you clear them." },
+];
+
+/** When a local stroke starts fading (ms), or null if it is locked on screen. */
+const localFadeStart = (s: LocalStroke) => (s.endMs === null && s.clearMs === null ? null : fadeStart(s.endMs ?? Infinity, s.persistent, s.clearMs, HOLD_MS));
 
 const HOLD_MS = INK_HOLD_NANOS / 1e6;
 const FADE_MS = INK_FADE_NANOS / 1e6;
@@ -29,7 +42,9 @@ const MIN_STEP_PT = 1.5;
 export function InkOverlay() {
   const session = useApp((s) => s.session);
   const settings = useApp((s) => s.settings);
+  const saveSettings = useApp((s) => s.saveSettings);
   const drawing = !!session?.drawing;
+  const mode: DrawMode = settings?.drawMode ?? "toggle";
   const [layout, setLayout] = useState<InkLayout | null>(null);
   const [tool, setTool] = useState<InkTool>(() => (localStorage.getItem("ink.tool") === "highlighter" ? "highlighter" : "pen"));
   const [color, setColor] = useState<string>(() => localStorage.getItem("ink.color") ?? INK_COLORS[0]);
@@ -69,7 +84,10 @@ export function InkOverlay() {
     const now = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    strokes.current = strokes.current.filter((s) => s.endMs === null || now < s.endMs + HOLD_MS + FADE_MS);
+    strokes.current = strokes.current.filter((s) => {
+      const f = localFadeStart(s);
+      return f === null || now < f + FADE_MS;
+    });
     const t = layoutRef.current?.target;
     ctx.save();
     if (t) {
@@ -80,8 +98,11 @@ export function InkOverlay() {
     }
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    let animating = false;
     for (const s of strokes.current) {
-      const fade = s.endMs === null || now <= s.endMs + HOLD_MS ? 1 : 1 - (now - s.endMs - HOLD_MS) / FADE_MS;
+      const f = localFadeStart(s);
+      if (f !== null) animating = true;
+      const fade = f === null || now <= f ? 1 : 1 - (now - f) / FADE_MS;
       ctx.globalAlpha = toolAlpha(s.tool) * Math.max(0, fade);
       ctx.strokeStyle = s.color;
       ctx.lineWidth = s.widthPt;
@@ -89,7 +110,8 @@ export function InkOverlay() {
       ctx.stroke();
     }
     ctx.restore();
-    if (strokes.current.length > 0) raf.current = requestAnimationFrame(render);
+    // Locked strokes need no animation; redraw only while something can still change.
+    if (animating || current.current) raf.current = requestAnimationFrame(render);
   }, []);
 
   const kick = useCallback(() => {
@@ -132,6 +154,16 @@ export function InkOverlay() {
       .catch(() => {});
   }, [kick]);
 
+  // Clears can come from the palette, the toolbar or a shortcut.
+  useEffect(() => {
+    const un = events.inkCleared(() => {
+      const now = performance.now();
+      for (const s of strokes.current) if (s.clearMs === null) s.clearMs = now;
+      kick();
+    });
+    return () => void un.then((f) => f());
+  }, [kick]);
+
   // Drawing turned off mid-stroke (shortcut or toolbar): keep what was drawn.
   useEffect(() => {
     if (!drawing) finish();
@@ -141,6 +173,7 @@ export function InkOverlay() {
     if (!drawing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") void api.setDrawing(false);
+      if (e.key === "Backspace" || e.key === "Delete") void api.clearInk();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -149,7 +182,15 @@ export function InkOverlay() {
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawing || e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    const s: LocalStroke = { tool, color, widthPt: INK_WIDTH_PT[tool], pts: [{ x: e.clientX, y: e.clientY, ms: performance.now() }], endMs: null };
+    const s: LocalStroke = {
+      tool,
+      color,
+      widthPt: INK_WIDTH_PT[tool],
+      pts: [{ x: e.clientX, y: e.clientY, ms: performance.now() }],
+      endMs: null,
+      persistent: mode === "lock",
+      clearMs: null,
+    };
     current.current = s;
     strokes.current.push(s);
     kick();
@@ -206,12 +247,30 @@ export function InkOverlay() {
               />
             ))}
             <span className="ink-sep" />
+            <div className="ink-modes" role="radiogroup" aria-label="Drawing mode">
+              {MODES.map((m) => (
+                <button
+                  key={m.value}
+                  role="radio"
+                  aria-checked={mode === m.value}
+                  className={mode === m.value ? "on" : ""}
+                  title={m.hint}
+                  onClick={() => void saveSettings({ drawMode: m.value })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button className="ink-tool" title="Clear drawings (Delete)" aria-label="Clear drawings" onClick={() => api.clearInk()}>
+              <Eraser size={16} />
+            </button>
+            <span className="ink-sep" />
             <button className="ink-done" onClick={() => api.setDrawing(false)} title={`Stop drawing (Esc${drawKey ? ` or ${drawKey}` : ""})`}>
               <Check size={15} /> Done
             </button>
           </div>
           <div className="ink-hint" style={{ left: t.x + t.w / 2, top: Math.max(t.y + 14, 40) + 50 }}>
-            Drawings fade after a few seconds. You can hide or remove them after recording.
+            {MODES.find((m) => m.value === mode)?.hint} You can hide or remove them after recording.
           </div>
         </>
       )}

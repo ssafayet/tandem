@@ -15,4 +15,8 @@ canDraw: boolean,
 /**
  * The ink overlay has the mouse.
  */
-drawing: boolean, warning: string | null, error: AppError | null, };
+drawing: boolean, 
+/**
+ * Locked drawings are on screen and can be cleared.
+ */
+canClear: boolean, warning: string | null, error: AppError | null, };

@@ -23,4 +23,12 @@ width: number,
 /**
  * Sorted by time.
  */
-points: Array<InkPoint>, };
+points: Array<InkPoint>, 
+/**
+ * Drawn in "lock" mode: stays on screen until cleared instead of fading on its own.
+ */
+persistent: boolean, 
+/**
+ * When a clear removed it from the screen; it fades out from that moment.
+ */
+clearedNanos: number | null, };

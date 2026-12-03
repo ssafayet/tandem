@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-use crate::settings::Shortcuts;
+use crate::settings::{DrawMode, Shortcuts};
 use crate::state::AppState;
 use crate::{session, tray};
 
@@ -26,12 +26,20 @@ pub struct Registered(Mutex<HashMap<u32, Action>>);
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {
-            if event.state != ShortcutState::Pressed {
-                return;
-            }
             let action = app.try_state::<Registered>().and_then(|r| r.0.lock().unwrap().get(&shortcut.id()).copied());
             let Some(action) = action else { return };
             let state = app.state::<Arc<AppState>>().inner().clone();
+            let pressed = event.state == ShortcutState::Pressed;
+            if matches!(action, Action::Draw) && state.settings().draw_mode == DrawMode::Hold {
+                // Hold to draw: on while the keys are down, off when they are released.
+                tauri::async_runtime::spawn(async move {
+                    let _ = session::set_drawing(&state, pressed).await;
+                });
+                return;
+            }
+            if !pressed {
+                return;
+            }
             tauri::async_runtime::spawn(async move {
                 let _ = match action {
                     Action::Record => tray::toggle_record(&state).await,

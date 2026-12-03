@@ -40,13 +40,23 @@ export function tracePath(ctx: CanvasRenderingContext2D, pts: Pt[]) {
   ctx.lineTo(last.x, last.y);
 }
 
+/**
+ * When the fade-out begins: 3 s after the last point, or at a clear if sooner. Locked
+ * (persistent) strokes only fade when cleared; null means never.
+ */
+export function fadeStart(lastPoint: number, persistent: boolean, cleared: number | null, hold = INK_HOLD_NANOS): number | null {
+  const natural = persistent ? null : lastPoint + hold;
+  if (natural !== null && cleared !== null) return Math.min(natural, cleared);
+  return natural ?? cleared;
+}
+
 /** Opacity before the tool's alpha: 0 before the stroke starts and after it has faded. */
 export function inkOpacityAt(stroke: InkStroke, t: number): number {
   const pts = stroke.points;
   if (pts.length === 0 || t < pts[0].tNanos) return 0;
-  const fadeStart = pts[pts.length - 1].tNanos + INK_HOLD_NANOS;
-  if (t <= fadeStart) return 1;
-  return Math.min(1, Math.max(0, 1 - (t - fadeStart) / INK_FADE_NANOS));
+  const f = fadeStart(pts[pts.length - 1].tNanos, stroke.persistent, stroke.clearedNanos);
+  if (f === null || t <= f) return 1;
+  return Math.min(1, Math.max(0, 1 - (t - f) / INK_FADE_NANOS));
 }
 
 export function visiblePoints(stroke: InkStroke, t: number): number {

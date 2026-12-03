@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Camera, CameraOff, LayoutPanelLeft, Mic, MicOff, Pause, Pen, Play } from "lucide-react";
+import { AlertTriangle, Camera, CameraOff, Eraser, LayoutPanelLeft, Mic, MicOff, Pause, Pen, Play } from "lucide-react";
 import { api } from "../lib/api";
 import { liveActiveNanos, useApp } from "../lib/store";
 import { formatDuration, prettyShortcut } from "../lib/format";
@@ -169,12 +169,17 @@ export function Toolbar() {
         {session.canDraw && (
           <button
             className={`tb ${session.drawing ? "on" : ""}`}
-            title={`${session.drawing ? "Stop drawing" : "Draw on screen"} (${sc ? prettyShortcut(sc.draw) : ""})`}
+            title={`${session.drawing ? "Stop drawing" : "Draw on screen"} (${sc ? prettyShortcut(sc.draw) : ""}${settings?.drawMode === "hold" ? ", hold" : ""})`}
             aria-label={session.drawing ? "Stop drawing" : "Draw on screen"}
             aria-pressed={session.drawing}
             onClick={() => api.setDrawing(!session.drawing)}
           >
             <Pen size={17} />
+          </button>
+        )}
+        {session.canClear && (
+          <button className="tb" title="Clear drawings" aria-label="Clear drawings" onClick={() => api.clearInk()}>
+            <Eraser size={17} />
           </button>
         )}
         <div className="sep" />

@@ -64,6 +64,7 @@ pub fn run() {
             commands::set_toolbar_panel,
             commands::set_drawing,
             commands::add_ink_stroke,
+            commands::clear_ink,
             commands::ink_layout,
             commands::session_snapshot,
             commands::start_recording,

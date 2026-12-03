@@ -168,6 +168,12 @@ pub async fn add_ink_stroke(state: S<'_>, stroke: session::InkStrokeInput) -> Ap
     session::add_ink_stroke(state.inner(), stroke).await
 }
 
+/// Clear the drawings on screen.
+#[tauri::command]
+pub async fn clear_ink(state: S<'_>) -> AppResult<()> {
+    session::clear_ink(state.inner()).await
+}
+
 /// Where the recorded area sits inside the ink overlay window.
 #[tauri::command]
 pub async fn ink_layout(state: S<'_>) -> AppResult<session::InkLayout> {

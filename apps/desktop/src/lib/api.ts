@@ -50,6 +50,7 @@ export const api = {
   setComposition: (composition: Composition) => invoke<void>("set_composition", { composition }),
   setDrawing: (on: boolean) => invoke<void>("set_drawing", { on }),
   addInkStroke: (stroke: InkStrokeInput) => invoke<void>("add_ink_stroke", { stroke }),
+  clearInk: () => invoke<void>("clear_ink"),
   inkLayout: () => invoke<InkLayout>("ink_layout"),
   dismissSession: () => invoke<void>("dismiss_session"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
@@ -77,4 +78,5 @@ export const events = {
   navigate: (cb: (n: Navigate) => void): Promise<UnlistenFn> => listen<Navigate>("navigate", (e) => cb(e.payload)),
   exportUpdate: (cb: (u: ExportUpdate) => void): Promise<UnlistenFn> => listen<ExportUpdate>("export", (e) => cb(e.payload)),
   helperExited: (cb: () => void): Promise<UnlistenFn> => listen("helper-exited", () => cb()),
+  inkCleared: (cb: () => void): Promise<UnlistenFn> => listen("ink-cleared", () => cb()),
 };
