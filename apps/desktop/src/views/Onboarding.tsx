@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import logo from "../assets/logo.svg";
 import { api, errorMessage } from "../lib/api";
 import { useApp } from "../lib/store";
+import { usable } from "../lib/permissions";
 import type { PermissionKind } from "../bindings/PermissionKind";
 import type { PermissionStatus } from "../bindings/PermissionStatus";
 
@@ -50,8 +51,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   }, [step, refreshPermissions]);
 
   const status = (k: PermissionKind) => permissions?.[k];
-  const usable = (k: PermissionKind) => status(k) === "granted" || status(k) === "notRequired";
-  const screenOk = usable("screen");
+  const allowed = (k: PermissionKind) => usable(status(k));
+  const screenOk = allowed("screen");
 
   async function allow(kind: PermissionKind) {
     setBusy(kind);
@@ -127,7 +128,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           </div>
           <div className="card">
             {PERMS.map(({ kind, title, why, required, icon: Icon }) => {
-              const ok = usable(kind);
+              const ok = allowed(kind);
               const st = status(kind);
               return (
                 <div className="perm" key={kind}>

@@ -6,6 +6,7 @@ import mark from "./assets/mark.svg";
 import "./styles.css";
 import { api, events } from "./lib/api";
 import { useApp } from "./lib/store";
+import { usable } from "./lib/permissions";
 import { Onboarding } from "./views/Onboarding";
 import { Recorder } from "./views/Recorder";
 import { Review } from "./views/Review";
@@ -47,7 +48,7 @@ function MainApp() {
   // First route once settings and permissions are known.
   useEffect(() => {
     if (route || !settings || (!permissions && !bootError)) return;
-    const screenMissing = settings.mode !== "cameraOnly" && permissions?.screen !== "granted";
+    const screenMissing = settings.mode !== "cameraOnly" && !usable(permissions?.screen);
     setRoute(!settings.onboardingComplete || screenMissing ? { name: "onboarding" } : { name: "recorder" });
   }, [route, settings, permissions, bootError]);
 
