@@ -10,8 +10,9 @@
 - **Safe by design.** Recordings are written in 5-second checkpoints; a crash loses seconds, not the take.
 - **Tiny.** Native capture (no bundled FFmpeg) and a Tauri shell.
 
-Status: early development, macOS 14+ on Apple Silicon first. Windows and Linux will follow behind
-the same helper contract — see [docs/PORTING.md](docs/PORTING.md).
+Status: early development. macOS 14+ on Apple Silicon is the reference platform. Windows 10 (2004)+
+and 11 (x64) builds exist but are new and untested on real hardware. Linux follows behind the same
+helper contract — see [docs/PORTING.md](docs/PORTING.md).
 
 ## Build from source (macOS)
 
@@ -24,6 +25,26 @@ pnpm build                          # builds Tandem.app (apps/desktop/src-tauri/
 ```
 
 For development: `pnpm dev`.
+
+## Build for Windows
+
+On Windows, with Rust (`x86_64-pc-windows-gnu` or `-msvc`), Node 22+ and pnpm:
+
+```sh
+pnpm install
+scripts/build-helper.sh release x86_64-pc-windows-msvc   # Git Bash
+pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis
+```
+
+From macOS or Linux (cross build, unsigned installer):
+
+```sh
+brew install mingw-w64 nsis          # or your distribution's packages
+rustup target add x86_64-pc-windows-gnu
+scripts/build-windows.sh             # → Tandem_<version>_x64-setup.exe
+```
+
+The installer is not code-signed yet, so SmartScreen warns on first run ("More info → Run anyway").
 
 **Signing.** macOS ties camera, microphone and screen permissions to the app's signature. Without a
 stable identity, permissions reset on every rebuild. Create a self-signed code-signing certificate
@@ -39,7 +60,9 @@ Code Signing), or set `TANDEM_SIGN_IDENTITY` to your own identity.
 | `crates/tandem-core` | Layout rules, session state machine, project format, recovery (platform-neutral) |
 | `crates/tandem-protocol` | Contract between the app and a platform capture helper |
 | `crates/tandem-conformance` | Test driver every capture helper must pass |
+| `crates/tandem-media` | MP4 muxing, compositing, colour and audio for helpers without a system muxer (Windows, later Linux) |
 | `native/macos/TandemCapture` | macOS helper: ScreenCaptureKit + AVFoundation |
+| `native/windows` | Windows helper: Windows.Graphics.Capture, Media Foundation, WASAPI |
 | `docs/` | Plan, protocol, porting guide |
 
 ## Tests

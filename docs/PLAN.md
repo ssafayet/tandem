@@ -35,6 +35,13 @@ where we deviate and the decisions taken.
    with their timing (`ink.json`, journaled live) and drawn at render time through the screen layer,
    so they follow layout changes and can be hidden or removed after recording. The overlay that
    shows them live is a Tandem window and therefore excluded from capture like every other.
+8. **Windows helper in Rust, with shared media code.** Windows has no AVAssetWriter equivalent that
+   writes our segment format, so muxing (fragmented and fast-start MP4), compositing (tiny-skia),
+   colour conversion and audio framing live in the platform-neutral `tandem-media` crate, tested on
+   every OS. The Windows helper drives Windows.Graphics.Capture, Media Foundation and WASAPI only.
+   Shell windows exclude themselves from capture with `WDA_EXCLUDEFROMCAPTURE` (deviation 4 still
+   holds: it is the capture system's own exclusion, applied per window because Windows has no
+   per-process filter).
 
 ## Milestones
 
@@ -45,4 +52,4 @@ where we deviate and the decisions taken.
 | M2 | Permission onboarding, recorder panel, countdown, toolbar, pause/mute/hide, shortcuts, basic review | Repeatable walkthrough recording without dev tools |
 | M3 | Split view, system audio, trim, layout editing, library, presets, Finder actions, live drawing | Finished MP4 without another tool |
 | M4 | Interruption handling, disk, endurance, a11y, signing/notarization, DMG + Homebrew | Spec §10 targets measured |
-| M5 | Windows helper, Linux helper, optional publishing | Same conformance suite passes |
+| M5 | Windows helper (built, awaiting hardware runs), Linux helper, optional publishing | Same conformance suite passes |
