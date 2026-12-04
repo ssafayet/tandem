@@ -3406,6 +3406,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tandem-capture-windows"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tandem-media",
+ "tandem-protocol",
+ "tiny-skia",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "tandem-conformance"
 version = "0.1.0"
 dependencies = [

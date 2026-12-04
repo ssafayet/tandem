@@ -5,6 +5,7 @@ members = [
   "crates/tandem-core",
   "crates/tandem-conformance",
   "crates/tandem-media",
+  "native/windows",
   "apps/desktop/src-tauri",
 ]
 
