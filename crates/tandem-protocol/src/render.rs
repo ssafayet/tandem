@@ -3,7 +3,8 @@
 //! Renderers do **no layout logic**. For each output time they pick the active keyframe,
 //! linearly interpolate rectangles during `transition_nanos`, and draw:
 //! background, then each layer in order: `src` crop of the source frame → `dst` rectangle,
-//! with rounded corners and optional horizontal mirroring.
+//! with rounded corners and optional horizontal mirroring, and finally the ink strokes
+//! visible at that time, mapped through the screen layer (see [`InkStroke`]).
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -113,6 +114,10 @@ pub struct RenderPlan {
     /// Sorted by `at_nanos`; the first is at 0.
     pub keyframes: Vec<Keyframe>,
     pub audio: AudioMix,
+    /// Drawings made over the screen, on the output timeline. Drawn last, on top of the
+    /// screen layer only.
+    #[serde(default)]
+    pub ink: Vec<InkStroke>,
 }
 
 impl RenderPlan {
@@ -149,6 +154,126 @@ impl RenderPlan {
             }
         }
         out
+    }
+}
+
+/// How long a finished stroke stays fully visible before fading.
+pub const INK_HOLD_NANOS: i64 = 3_000_000_000;
+/// How long the fade-out takes.
+pub const INK_FADE_NANOS: i64 = 600_000_000;
+/// Opacity of the highlighter; the pen is opaque.
+pub const INK_HIGHLIGHTER_ALPHA: f64 = 0.4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum InkTool {
+    Pen,
+    Highlighter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkPoint {
+    /// Normalized to the screen source frame, origin top-left.
+    pub x: f64,
+    pub y: f64,
+    #[ts(type = "number")]
+    pub t_nanos: i64,
+}
+
+/// A freehand stroke drawn over the screen while recording.
+///
+/// Renderers map points through the screen layer at the current time
+/// (`dst + (p − src) / src.size × dst.size`), clip to that layer's rounded rectangle, and
+/// stroke the points joined by quadratic curves through their midpoints, with round caps and
+/// joins. Points appear as they were drawn (`visible_points`) and the whole stroke fades
+/// together (`opacity_at`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InkStroke {
+    pub id: String,
+    pub tool: InkTool,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Line width as a fraction of the screen source's height.
+    pub width: f64,
+    /// Sorted by time.
+    pub points: Vec<InkPoint>,
+    /// Drawn in "lock" mode: stays on screen until cleared instead of fading on its own.
+    #[serde(default)]
+    pub persistent: bool,
+    /// When a clear removed it from the screen; it fades out from that moment.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cleared_nanos: Option<i64>,
+}
+
+impl InkStroke {
+    pub fn start_nanos(&self) -> i64 {
+        self.points.first().map_or(0, |p| p.t_nanos)
+    }
+
+    pub fn end_nanos(&self) -> i64 {
+        self.points.last().map_or(0, |p| p.t_nanos)
+    }
+
+    /// When the fade-out begins: 3 s after the last point, or at a clear if that comes first.
+    /// A persistent stroke only fades when cleared; `None` means it never does.
+    pub fn fade_start_nanos(&self) -> Option<i64> {
+        let natural = (!self.persistent).then(|| self.end_nanos() + INK_HOLD_NANOS);
+        match (natural, self.cleared_nanos) {
+            (Some(n), Some(c)) => Some(n.min(c)),
+            (n, c) => n.or(c),
+        }
+    }
+
+    /// Last time at which any of the stroke is visible (`i64::MAX` if it never goes).
+    pub fn gone_nanos(&self) -> i64 {
+        self.fade_start_nanos().map_or(i64::MAX, |f| f.saturating_add(INK_FADE_NANOS))
+    }
+
+    /// Stroke opacity at `t` before the tool's own alpha: 0 before it starts and after it fades.
+    pub fn opacity_at(&self, t: i64) -> f64 {
+        if self.points.is_empty() || t < self.start_nanos() {
+            return 0.0;
+        }
+        match self.fade_start_nanos() {
+            Some(f) if t > f => (1.0 - (t - f) as f64 / INK_FADE_NANOS as f64).clamp(0.0, 1.0),
+            _ => 1.0,
+        }
+    }
+
+    /// How many leading points have been drawn by `t`.
+    pub fn visible_points(&self, t: i64) -> usize {
+        self.points.partition_point(|p| p.t_nanos <= t)
+    }
+
+    pub fn alpha(&self) -> f64 {
+        match self.tool {
+            InkTool::Pen => 1.0,
+            InkTool::Highlighter => INK_HIGHLIGHTER_ALPHA,
+        }
+    }
+
+    /// The same stroke `offset` later on the timeline.
+    pub fn shifted(&self, offset: i64) -> InkStroke {
+        InkStroke {
+            points: self.points.iter().map(|p| InkPoint { t_nanos: p.t_nanos + offset, ..*p }).collect(),
+            cleared_nanos: self.cleared_nanos.map(|c| c + offset),
+            ..self.clone()
+        }
+    }
+}
+
+/// A clear at `at`: every stroke still on screen then starts fading out.
+pub fn clear_ink(strokes: &mut [InkStroke], at: i64) {
+    for k in strokes.iter_mut() {
+        if k.cleared_nanos.is_none() && k.start_nanos() <= at && k.gone_nanos() > at {
+            k.cleared_nanos = Some(at);
+        }
     }
 }
 

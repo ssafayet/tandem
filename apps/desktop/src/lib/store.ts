@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, errorMessage, events } from "./api";
+import { api, errorMessage, events, setMediaBase } from "./api";
 import type { AppInfo } from "../bindings/AppInfo";
 import type { Settings } from "../bindings/Settings";
 import type { Permissions } from "../bindings/Permissions";
@@ -40,6 +40,7 @@ export const useApp = create<State>((set, get) => ({
     }
     try {
       const info = await api.appInfo();
+      setMediaBase(info.mediaBase);
       set({ info, settings: info.settings, bootError: info.helperError?.message ?? null });
       const session = await api.sessionSnapshot();
       set({ session, sessionAt: performance.now() });

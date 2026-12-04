@@ -215,6 +215,11 @@ pub struct PermissionRequestResult {
 pub struct Display {
     pub id: String,
     pub name: String,
+    /// Origin in global desktop points, top-left of the main display at (0, 0), y down.
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
     /// Logical size (points).
     pub width: u32,
     pub height: u32,
@@ -231,6 +236,11 @@ pub struct Window {
     pub id: String,
     pub app_name: String,
     pub title: String,
+    /// Origin in global desktop points, like [`Display::x`].
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
     pub width: u32,
     pub height: u32,
 }

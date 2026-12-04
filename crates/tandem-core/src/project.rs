@@ -5,6 +5,7 @@
 //!   project.json      manifest (atomic, with project.json.bak)
 //!   edits.json        trim, composition events, gains (atomic, with .bak)
 //!   journal.jsonl     append-only durable checkpoints
+//!   ink.json          strokes drawn while recording (atomic, with .bak; rebuilt from the journal)
 //!   tracks/<kind>/    init.mp4 + seg-00000.m4s… while recording; <kind>.mp4 once finalized
 //!   thumbnails/  exports/
 //! ```
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, Utc};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use tandem_protocol::{AudioMix, TrackKind, TIME_BASE};
+use tandem_protocol::{clear_ink, AudioMix, InkStroke, TrackKind, TIME_BASE};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -26,6 +27,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const MANIFEST: &str = "project.json";
 pub const EDITS: &str = "edits.json";
 pub const JOURNAL: &str = "journal.jsonl";
+pub const INK: &str = "ink.json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
@@ -181,8 +183,38 @@ pub struct Edits {
     /// Timestamped changes recorded live or made in review, sorted by time.
     pub events: Vec<CompositionEvent>,
     pub audio: AudioMix,
+    /// Which drawings to keep. Strokes themselves are recorded data, kept in `ink.json`.
+    #[serde(default)]
+    pub ink: InkEdits,
     /// Increments on every save; exports record which revision they rendered.
     pub revision: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct InkEdits {
+    /// Hide every drawing in review and export.
+    pub hidden: bool,
+    /// Ids of strokes removed in review.
+    pub removed: Vec<String>,
+}
+
+impl InkEdits {
+    /// The strokes that should be drawn.
+    pub fn visible(&self, strokes: &[InkStroke]) -> Vec<InkStroke> {
+        if self.hidden {
+            return Vec::new();
+        }
+        strokes.iter().filter(|k| !self.removed.contains(&k.id)).cloned().collect()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InkFile {
+    schema_version: u32,
+    strokes: Vec<InkStroke>,
 }
 
 impl Edits {
@@ -193,6 +225,7 @@ impl Edits {
             base,
             events: vec![CompositionEvent { at_nanos: 0, composition: base }],
             audio: AudioMix { microphone_gain: 1.0, system_audio_gain: 1.0 },
+            ink: InkEdits::default(),
             revision: 0,
         }
     }
@@ -213,6 +246,9 @@ pub enum JournalEntry {
     Paused { active_nanos: i64 },
     Resumed { active_nanos: i64 },
     Composition(CompositionEvent),
+    Ink(InkStroke),
+    /// Everything drawn so far was cleared from the screen at this active time.
+    InkCleared { at_nanos: i64 },
     Stopped { active_nanos: i64 },
     Finalized,
 }
@@ -271,6 +307,33 @@ impl Project {
 
     pub fn write_edits(&self, e: &Edits) -> Result<()> {
         write_json_atomic(&self.dir.join(EDITS), e)
+    }
+
+    /// Strokes drawn while recording: `ink.json`, or the journal if the session never
+    /// finished writing it.
+    pub fn ink(&self) -> Vec<InkStroke> {
+        let path = self.dir.join(INK);
+        if path.exists() || path.with_extension("json.bak").exists() {
+            if let Ok(f) = read_json_with_backup::<InkFile>(&path) {
+                return f.strokes;
+            }
+        }
+        // Replay in order so each clear applies to what was on screen at that moment.
+        let mut strokes = Vec::new();
+        for e in self.journal() {
+            match e {
+                JournalEntry::Ink(k) => strokes.push(k),
+                JournalEntry::InkCleared { at_nanos } => clear_ink(&mut strokes, at_nanos),
+                _ => {}
+            }
+        }
+        strokes
+    }
+
+    pub fn write_ink(&self, strokes: &[InkStroke]) -> Result<()> {
+        let mut strokes = strokes.to_vec();
+        strokes.sort_by_key(|k| k.start_nanos());
+        write_json_atomic(&self.dir.join(INK), &InkFile { schema_version: SCHEMA_VERSION, strokes })
     }
 
     pub fn track_dir(&self, kind: TrackKind) -> PathBuf {
@@ -393,6 +456,13 @@ impl Project {
                 edits.events.retain(|e| e.at_nanos == 0);
                 edits.events.extend(events.into_iter().filter(|e| e.at_nanos > 0));
                 self.write_edits(&edits)?;
+            }
+        }
+        // Strokes drawn live are only in the journal until the session finishes.
+        if !self.dir.join(INK).exists() {
+            let strokes = self.ink();
+            if !strokes.is_empty() {
+                self.write_ink(&strokes)?;
             }
         }
         self.write_manifest(&m)?;
@@ -567,6 +637,18 @@ mod tests {
         let moved = Composition { camera_visible: false, ..Composition::default() };
         p.append_journal(&JournalEntry::Composition(CompositionEvent { at_nanos: 2 * s, composition: moved }))
             .unwrap();
+        let stroke = InkStroke {
+            id: "k1".into(),
+            tool: tandem_protocol::InkTool::Pen,
+            color: "#ff0000".into(),
+            width: 0.005,
+            points: vec![tandem_protocol::InkPoint { x: 0.5, y: 0.5, t_nanos: 3 * s }],
+            persistent: true,
+            cleared_nanos: None,
+        };
+        p.append_journal(&JournalEntry::Ink(stroke.clone())).unwrap();
+        p.append_journal(&JournalEntry::InkCleared { at_nanos: 4 * s }).unwrap();
+        let stroke = InkStroke { cleared_nanos: Some(4 * s), ..stroke };
         // Torn final journal line.
         let mut f = OpenOptions::new().append(true).open(p.dir.join(JOURNAL)).unwrap();
         f.write_all(b"{\"type\":\"seg").unwrap();
@@ -580,7 +662,36 @@ mod tests {
         let e = p.edits().unwrap();
         assert_eq!(e.events.len(), 2);
         assert!(!e.events[1].composition.camera_visible);
+        assert!(p.dir.join(INK).exists());
+        assert_eq!(p.ink(), vec![stroke]);
         // Recovering twice changes nothing.
         assert_eq!(p.recover(5).unwrap().state, ProjectState::Recovered);
+    }
+
+    #[test]
+    fn old_edits_without_ink_still_load_and_ink_edits_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = new_project(tmp.path());
+        let mut v = serde_json::to_value(p.edits().unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("ink");
+        fs::write(p.dir.join(EDITS), serde_json::to_vec(&v).unwrap()).unwrap();
+        let e = p.edits().unwrap();
+        assert_eq!(e.ink, InkEdits::default());
+
+        let k = |id: &str| InkStroke {
+            id: id.into(),
+            tool: tandem_protocol::InkTool::Highlighter,
+            color: "#ffffff".into(),
+            width: 0.01,
+            points: vec![],
+            persistent: false,
+            cleared_nanos: None,
+        };
+        let strokes = vec![k("a"), k("b")];
+        let only_b = InkEdits { hidden: false, removed: vec!["a".into()] };
+        assert_eq!(only_b.visible(&strokes), vec![k("b")]);
+        assert!(InkEdits { hidden: true, removed: vec![] }.visible(&strokes).is_empty());
+        p.write_ink(&strokes).unwrap();
+        assert_eq!(p.ink().len(), 2);
     }
 }

@@ -170,7 +170,8 @@ final class TandemCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         let plan = ins.plan
         let W = CGFloat(plan.width), H = CGFloat(plan.height)
         var canvas = CIImage(color: CIColor(cgColor: hexColor(plan.background))).cropped(to: CGRect(x: 0, y: 0, width: W, height: H))
-        for layer in plan.layers(at: time.nanos) where layer.opacity > 0.001 {
+        let layers = plan.layers(at: time.nanos)
+        for layer in layers where layer.opacity > 0.001 {
             let trackID = layer.source == .screen ? ins.screenTrack : ins.cameraTrack
             // A missing frame (camera gap) is simply not drawn: never hold a stale face.
             guard let trackID, let buffer = request.sourceFrame(byTrackID: trackID) else { continue }
@@ -194,7 +195,46 @@ final class TandemCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
                 canvas = img.composited(over: canvas)
             }
         }
+        if let ink = plan.ink, let screen = layers.first(where: { $0.source == .screen && $0.opacity > 0.001 }),
+           let overlay = inkImage(ink, over: screen, at: time.nanos, width: plan.width, height: plan.height) {
+            canvas = overlay.composited(over: canvas)
+        }
         return canvas
+    }
+
+    /// Strokes visible at `t`, drawn through the screen layer and clipped to it.
+    /// Nil when nothing is visible, so frames without ink cost nothing.
+    private func inkImage(_ ink: [InkStroke], over screen: Layer, at t: Int64, width: Int, height: Int) -> CIImage? {
+        let visible = ink.filter { $0.opacity(at: t) > 0.001 && $0.visiblePoints(at: t) > 0 }
+        guard !visible.isEmpty,
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        let W = CGFloat(width), H = CGFloat(height)
+        // Draw in the plan's top-left space.
+        ctx.translateBy(x: 0, y: H)
+        ctx.scaleBy(x: 1, y: -1)
+        let dst = CGRect(x: screen.dst.x * W, y: screen.dst.y * H, width: screen.dst.w * W, height: screen.dst.h * H)
+        let radius = min(screen.cornerRadius * min(dst.width, dst.height), min(dst.width, dst.height) / 2)
+        ctx.addPath(CGPath(roundedRect: dst, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        ctx.clip()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        let map = { (p: InkPoint) -> CGPoint in
+            CGPoint(x: dst.minX + (p.x - screen.src.x) / screen.src.w * dst.width,
+                    y: dst.minY + (p.y - screen.src.y) / screen.src.h * dst.height)
+        }
+        for stroke in visible {
+            let pts = stroke.points.prefix(stroke.visiblePoints(at: t)).map(map)
+            ctx.setStrokeColor(hexColor(stroke.color).copy(alpha: CGFloat(stroke.alpha * stroke.opacity(at: t) * screen.opacity))
+                               ?? hexColor(stroke.color))
+            ctx.setLineWidth(max(1, CGFloat(stroke.width) * dst.height / CGFloat(screen.src.h)))
+            ctx.addPath(inkPath(pts))
+            ctx.strokePath()
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: image)
     }
 
     private func roundedMask(_ rect: CGRect, radius: CGFloat, opacity: Double) -> CIImage {
@@ -205,6 +245,25 @@ final class TandemCompositor: NSObject, AVVideoCompositing, @unchecked Sendable 
         ])
         return gen?.outputImage ?? CIImage(color: .white).cropped(to: rect)
     }
+}
+
+/// Quadratic curves through the midpoints of consecutive points (the shared ink path rule).
+func inkPath(_ pts: [CGPoint]) -> CGPath {
+    let path = CGMutablePath()
+    guard let first = pts.first else { return path }
+    path.move(to: first)
+    if pts.count == 1 {
+        path.addLine(to: first) // a dot, thanks to round caps
+    } else if pts.count == 2 {
+        path.addLine(to: pts[1])
+    } else {
+        for i in 1..<(pts.count - 1) {
+            let mid = CGPoint(x: (pts[i].x + pts[i + 1].x) / 2, y: (pts[i].y + pts[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: pts[i])
+        }
+        path.addLine(to: pts[pts.count - 1])
+    }
+    return path
 }
 
 func hexColor(_ hex: String) -> CGColor {

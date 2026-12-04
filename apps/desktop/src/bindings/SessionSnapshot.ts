@@ -7,4 +7,16 @@ export type SessionSnapshot = { phase: SessionPhase, projectDir: string | null,
 /**
  * Recorded time at the moment this snapshot was taken.
  */
-activeNanos: number, countdown: number | null, micMuted: boolean, hasCamera: boolean, hasMicrophone: boolean, composition: Composition, warning: string | null, error: AppError | null, };
+activeNanos: number, countdown: number | null, micMuted: boolean, hasCamera: boolean, hasMicrophone: boolean, composition: Composition, 
+/**
+ * Drawing over the screen is possible in this session.
+ */
+canDraw: boolean, 
+/**
+ * The ink overlay has the mouse.
+ */
+drawing: boolean, 
+/**
+ * Locked drawings are on screen and can be cleared.
+ */
+canClear: boolean, warning: string | null, error: AppError | null, };

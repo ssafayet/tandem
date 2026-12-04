@@ -71,7 +71,26 @@ pub fn close_countdown(app: &AppHandle) {
     }
 }
 
-const TOOLBAR_W: f64 = 380.0;
+const TOOLBAR_W: f64 = 420.0;
+
+/// Keep the toolbar above the ink overlay, which comes to the front of the ordinary
+/// always-on-top level whenever drawing starts. macOS only; elsewhere topmost windows keep
+/// their creation order, and the toolbar is created after the overlay.
+#[cfg(target_os = "macos")]
+fn raise_above_overlays(w: &WebviewWindow) {
+    const NS_STATUS_WINDOW_LEVEL: isize = 25;
+    if let Ok(ptr) = w.ns_window() {
+        // SAFETY: `ns_window` is the live NSWindow of this webview window and we are on the
+        // main thread (callers run inside `run_on_main_thread`).
+        unsafe {
+            let window = &*(ptr as *mut objc2::runtime::AnyObject);
+            let _: () = objc2::msg_send![window, setLevel: NS_STATUS_WINDOW_LEVEL];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn raise_above_overlays(_w: &WebviewWindow) {}
 const TOOLBAR_H: f64 = 64.0;
 
 pub fn show_toolbar(app: &AppHandle) {
@@ -86,6 +105,7 @@ pub fn show_toolbar(app: &AppHandle) {
             let y = pos.y + size.height - TOOLBAR_H - 96.0;
             let _ = w.set_position(tauri::LogicalPosition::new(x, y));
         }
+        raise_above_overlays(&w);
         let _ = w.show();
     });
 }
@@ -109,6 +129,120 @@ pub fn resize_toolbar(app: &AppHandle, panel_height: f64) {
         let _ = w.set_size(tauri::LogicalSize::new(TOOLBAR_W, new_h));
         let _ = w.set_position(tauri::LogicalPosition::new(pos.x, y));
     });
+}
+
+/// Transparent, click-through drawing layer over the display being recorded. Created before
+/// the toolbar so the toolbar stays above it. Like every Tandem window it is excluded from
+/// capture: strokes reach the video through the render plan, not the screen track.
+pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if app2.get_webview_window("ink").is_some() {
+            return;
+        }
+        let built = WebviewWindowBuilder::new(&app2, "ink", WebviewUrl::App("index.html#/ink".into()))
+            .title("Tandem drawing")
+            .position(x, y)
+            .inner_size(w, h)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build();
+        match built {
+            Ok(win) => {
+                let _ = win.set_ignore_cursor_events(true);
+                let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                let _ = win.show();
+            }
+            Err(e) => eprintln!("[tandem] cannot open the drawing layer: {e}"),
+        }
+    });
+}
+
+/// Drawing on: the layer takes the mouse and keyboard. Off: clicks pass through again.
+/// Focus moves to the overlay so Esc works; when drawing ends it goes back to the app that
+/// had it, so you can keep typing where you were (essential for hold-to-draw).
+pub fn set_ink_interactive(app: &AppHandle, on: bool) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app2.get_webview_window("ink") {
+            let _ = w.set_ignore_cursor_events(!on);
+            if on {
+                focus::remember_frontmost();
+                let _ = w.set_focus();
+            } else {
+                focus::restore_frontmost();
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+mod focus {
+    use std::sync::Mutex;
+
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    static PREVIOUS: Mutex<Option<i32>> = Mutex::new(None);
+
+    /// Main thread only.
+    pub fn remember_frontmost() {
+        // SAFETY: plain AppKit queries on the main thread; null results are checked.
+        let pid = unsafe {
+            let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if ws.is_null() {
+                return;
+            }
+            let front: *mut AnyObject = msg_send![ws, frontmostApplication];
+            if front.is_null() {
+                return;
+            }
+            let pid: i32 = msg_send![front, processIdentifier];
+            pid
+        };
+        if pid != std::process::id() as i32 {
+            *PREVIOUS.lock().unwrap() = Some(pid);
+        }
+    }
+
+    /// Main thread only.
+    pub fn restore_frontmost() {
+        let Some(pid) = PREVIOUS.lock().unwrap().take() else { return };
+        // SAFETY: as above; the app may have quit, in which case the lookup returns null.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+            if !app.is_null() {
+                let _: bool = msg_send![app, activateWithOptions: 0usize];
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod focus {
+    pub fn remember_frontmost() {}
+    pub fn restore_frontmost() {}
+}
+
+/// Top-left of the ink window in desktop points, as the system actually placed it.
+pub fn ink_origin(app: &AppHandle) -> Option<(f64, f64)> {
+    let w = app.get_webview_window("ink")?;
+    let scale = w.scale_factor().ok()?;
+    let p = w.inner_position().ok()?.to_logical::<f64>(scale);
+    Some((p.x, p.y))
+}
+
+pub fn close_ink(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("ink") {
+        let _ = w.close();
+    }
 }
 
 pub fn close_toolbar(app: &AppHandle) {

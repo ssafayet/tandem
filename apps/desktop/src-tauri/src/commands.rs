@@ -31,6 +31,8 @@ pub struct AppInfo {
     pub settings: Settings,
     pub recordings_dir: String,
     pub shortcut_conflicts: Vec<String>,
+    /// Prefix for media URLs; append the percent-encoded absolute path.
+    pub media_base: Option<String>,
 }
 
 #[tauri::command]
@@ -50,6 +52,7 @@ pub async fn app_info(state: S<'_>) -> AppResult<AppInfo> {
         recordings_dir: settings.recordings_dir().to_string_lossy().into_owned(),
         settings,
         shortcut_conflicts: conflicts,
+        media_base: state.media_base.get().cloned(),
     })
 }
 
@@ -154,6 +157,30 @@ pub async fn camera_snapshot(state: S<'_>) -> AppResult<ThumbnailResult> {
 pub struct LayoutPreview {
     pub canvas: tandem_core::layout::CanvasSize,
     pub layers: Vec<Layer>,
+}
+
+/// Turn drawing on or off (the overlay takes the mouse while on).
+#[tauri::command]
+pub async fn set_drawing(state: S<'_>, on: bool) -> AppResult<()> {
+    session::set_drawing(state.inner(), on).await
+}
+
+/// A finished stroke from the ink overlay.
+#[tauri::command]
+pub async fn add_ink_stroke(state: S<'_>, stroke: session::InkStrokeInput) -> AppResult<()> {
+    session::add_ink_stroke(state.inner(), stroke).await
+}
+
+/// Clear the drawings on screen.
+#[tauri::command]
+pub async fn clear_ink(state: S<'_>) -> AppResult<()> {
+    session::clear_ink(state.inner()).await
+}
+
+/// Where the recorded area sits inside the ink overlay window.
+#[tauri::command]
+pub async fn ink_layout(state: S<'_>) -> AppResult<session::InkLayout> {
+    session::ink_layout(state.inner()).await
 }
 
 /// The recording toolbar's layout panel opened (with its height) or closed (0).
@@ -262,7 +289,7 @@ pub async fn preview_plan(dir: String, edits: Edits) -> AppResult<RenderPlan> {
     let p = tandem_core::project::Project::open(&dir)?;
     let m = p.manifest()?;
     let d = library::detail(&dir)?;
-    Ok(library::plan_for(&m, &edits, &d.files))
+    Ok(library::plan_for(&m, &edits, &d.files, &d.ink))
 }
 
 #[tauri::command]

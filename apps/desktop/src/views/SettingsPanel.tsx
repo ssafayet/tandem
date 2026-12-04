@@ -5,6 +5,7 @@ import { useApp } from "../lib/store";
 import { prettyShortcut } from "../lib/format";
 import { Modal, Segmented, Switch } from "../components/controls";
 import type { Shortcuts } from "../bindings/Shortcuts";
+import type { DrawMode } from "../bindings/DrawMode";
 
 const QUALITY = [
   { value: "720", label: "720p", long: 1280, short: 720 },
@@ -91,6 +92,26 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
           </div>
           <div className="row"><span className="grow">Show mouse pointer</span><Switch label="Show mouse pointer" checked={settings.showCursor} onChange={(v) => saveSettings({ showCursor: v })} /></div>
           <div className="row"><span className="grow">Mirror my camera preview</span><Switch label="Mirror camera preview" checked={settings.mirrorPreview} onChange={(v) => saveSettings({ mirrorPreview: v })} /></div>
+          <div className="row">
+            <div className="stack grow" style={{ gap: 0 }}>
+              <span>Drawing</span>
+              <span className="row-sub">
+                {settings.drawMode === "hold"
+                  ? "Draw while holding the shortcut. Drawings fade."
+                  : settings.drawMode === "lock"
+                    ? "Drawings stay until you clear them."
+                    : "The shortcut turns drawing on and off. Drawings fade."}
+              </span>
+            </div>
+            <div style={{ width: 190 }}>
+              <Segmented<DrawMode>
+                label="Drawing mode"
+                value={settings.drawMode}
+                onChange={(v) => saveSettings({ drawMode: v })}
+                options={[{ value: "toggle", label: "Draw" }, { value: "hold", label: "Hold" }, { value: "lock", label: "Lock" }]}
+              />
+            </div>
+          </div>
         </div>
       </div>
 
@@ -110,6 +131,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             ["pause", "Pause / resume"],
             ["mute", "Mute microphone"],
             ["camera", "Show / hide camera"],
+            ["draw", "Draw on screen"],
           ] as [keyof Shortcuts, string][]).map(([k, label]) => (
             <div className="row" key={k}>
               <span className="grow">{label}</span>

@@ -65,6 +65,9 @@ struct PermissionRequestResult: Encodable {
 struct DisplayInfo: Encodable {
     var id: String
     var name: String
+    /// Global desktop points, top-left origin (CoreGraphics), like SCDisplay.frame.
+    var x: Int
+    var y: Int
     var width: Int
     var height: Int
     var pixelWidth: Int
@@ -76,6 +79,8 @@ struct WindowInfo: Encodable {
     var id: String
     var appName: String
     var title: String
+    var x: Int
+    var y: Int
     var width: Int
     var height: Int
 }
@@ -246,6 +251,8 @@ struct RenderPlan: Codable {
     var cameraOffsetNanos: Int64
     var keyframes: [Keyframe]
     var audio: AudioMix
+    /// Absent in plans from older apps.
+    var ink: [InkStroke]?
 
     /// Must match `RenderPlan::layers_at` in tandem-protocol/src/render.rs.
     func layers(at t: Int64) -> [Layer] {
@@ -279,6 +286,48 @@ struct RenderPlan: Codable {
         }
         return out
     }
+}
+
+// Ink: must match `InkStroke` in tandem-protocol/src/render.rs.
+let inkHoldNanos: Int64 = 3_000_000_000
+let inkFadeNanos: Int64 = 600_000_000
+let inkHighlighterAlpha = 0.4
+
+enum InkTool: String, Codable { case pen, highlighter }
+
+struct InkPoint: Codable { var x: Double; var y: Double; var tNanos: Int64 }
+
+struct InkStroke: Codable {
+    var id: String
+    var tool: InkTool
+    var color: String
+    /// Fraction of the screen source's height.
+    var width: Double
+    var points: [InkPoint]
+    /// Lock mode: stays until cleared. Absent in older plans.
+    var persistent: Bool?
+    var clearedNanos: Int64?
+
+    /// Nil when the stroke never fades (locked and not cleared).
+    var fadeStart: Int64? {
+        let natural = persistent == true ? nil : points.last.map { $0.tNanos + inkHoldNanos }
+        switch (natural, clearedNanos) {
+        case let (n?, c?): return min(n, c)
+        case let (n, c): return n ?? c
+        }
+    }
+
+    func opacity(at t: Int64) -> Double {
+        guard let first = points.first, t >= first.tNanos else { return 0 }
+        guard let fadeStart, t > fadeStart else { return 1 }
+        return min(max(1 - Double(t - fadeStart) / Double(inkFadeNanos), 0), 1)
+    }
+
+    func visiblePoints(at t: Int64) -> Int {
+        points.firstIndex(where: { $0.tNanos > t }) ?? points.count
+    }
+
+    var alpha: Double { tool == .pen ? 1 : inkHighlighterAlpha }
 }
 
 func easeInOut(_ t: Double) -> Double {

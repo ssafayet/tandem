@@ -3392,6 +3392,7 @@ name = "tandem-desktop"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "objc2",
  "serde",
  "serde_json",
  "tandem-core",
@@ -3401,6 +3402,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "trash",

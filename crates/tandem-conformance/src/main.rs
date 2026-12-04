@@ -268,6 +268,18 @@ fn main() {
             screen_aspect: to_aspect(&prepared.screen),
             camera_aspect: to_aspect(&prepared.camera),
         };
+        // A diagonal stroke over the first second exercises the exporter's ink drawing.
+        let ink = [InkStroke {
+            id: "conformance".into(),
+            tool: InkTool::Pen,
+            color: "#ff2d55".into(),
+            width: 0.02,
+            points: (0..=10)
+                .map(|i| InkPoint { x: 0.2 + 0.06 * i as f64, y: 0.2 + 0.06 * i as f64, t_nanos: i * 100_000_000 })
+                .collect(),
+            persistent: false,
+            cleared_nanos: None,
+        }];
         let plan = build_render_plan(PlanInput {
             media,
             fps: 30,
@@ -279,6 +291,7 @@ fn main() {
             audio: AudioMix { microphone_gain: 1.0, system_audio_gain: 1.0 },
             screen_offset_nanos: 0,
             camera_offset_nanos: 0,
+            ink: &ink,
         });
         let file = |k: TrackKind| {
             let p: PathBuf = project.dir.join(Project::final_track_rel(k));

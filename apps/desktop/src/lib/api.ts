@@ -16,6 +16,8 @@ import type { ProjectDetail } from "../bindings/ProjectDetail";
 import type { Edits } from "../bindings/Edits";
 import type { RenderPlan } from "../bindings/RenderPlan";
 import type { ExportUpdate } from "../bindings/ExportUpdate";
+import type { InkStrokeInput } from "../bindings/InkStrokeInput";
+import type { InkLayout } from "../bindings/InkLayout";
 
 export function isAppError(e: unknown): e is AppError {
   return typeof e === "object" && e !== null && "code" in e && "message" in e;
@@ -46,6 +48,10 @@ export const api = {
   stopRecording: () => invoke<string>("stop_recording"),
   setMicMuted: (muted: boolean) => invoke<void>("set_mic_muted", { muted }),
   setComposition: (composition: Composition) => invoke<void>("set_composition", { composition }),
+  setDrawing: (on: boolean) => invoke<void>("set_drawing", { on }),
+  addInkStroke: (stroke: InkStrokeInput) => invoke<void>("add_ink_stroke", { stroke }),
+  clearInk: () => invoke<void>("clear_ink"),
+  inkLayout: () => invoke<InkLayout>("ink_layout"),
   dismissSession: () => invoke<void>("dismiss_session"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   getProject: (dir: string) => invoke<ProjectDetail>("get_project", { dir }),
@@ -60,7 +66,13 @@ export const api = {
   showMainWindow: () => invoke<void>("show_main_window"),
 };
 
-export const fileUrl = (path: string) => convertFileSrc(path);
+// Media is served by the app's loopback server (see src-tauri/src/media.rs); the asset
+// protocol is only a fallback before app info has loaded.
+let mediaBase: string | null = null;
+export const setMediaBase = (base: string | null) => {
+  mediaBase = base;
+};
+export const fileUrl = (path: string) => (mediaBase ? `${mediaBase}/${encodeURIComponent(path)}` : convertFileSrc(path));
 
 export type Navigate = { route: "review" | "library" | "recorder"; dir?: string | null };
 
@@ -72,4 +84,5 @@ export const events = {
   navigate: (cb: (n: Navigate) => void): Promise<UnlistenFn> => listen<Navigate>("navigate", (e) => cb(e.payload)),
   exportUpdate: (cb: (u: ExportUpdate) => void): Promise<UnlistenFn> => listen<ExportUpdate>("export", (e) => cb(e.payload)),
   helperExited: (cb: () => void): Promise<UnlistenFn> => listen("helper-exited", () => cb()),
+  inkCleared: (cb: () => void): Promise<UnlistenFn> => listen("ink-cleared", () => cb()),
 };

@@ -2,6 +2,7 @@
 import type { AudioMix } from "./AudioMix";
 import type { Composition } from "./Composition";
 import type { CompositionEvent } from "./CompositionEvent";
+import type { InkEdits } from "./InkEdits";
 import type { Trim } from "./Trim";
 
 export type Edits = { schemaVersion: number, trim: Trim | null, 
@@ -13,6 +14,10 @@ base: Composition,
  * Timestamped changes recorded live or made in review, sorted by time.
  */
 events: Array<CompositionEvent>, audio: AudioMix, 
+/**
+ * Which drawings to keep. Strokes themselves are recorded data, kept in `ink.json`.
+ */
+ink: InkEdits, 
 /**
  * Increments on every save; exports record which revision they rendered.
  */

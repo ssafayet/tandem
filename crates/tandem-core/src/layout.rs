@@ -4,11 +4,11 @@
 //! [`build_render_plan`] turns a project's edits into a [`RenderPlan`] for any renderer.
 
 use serde::{Deserialize, Serialize};
-use tandem_protocol::{AudioMix, BubbleShape, Keyframe, Layer, LayerSource, NRect, RenderPlan};
+use tandem_protocol::{AudioMix, BubbleShape, InkStroke, Keyframe, Layer, LayerSource, NRect, RenderPlan};
 use ts_rs::TS;
 
 /// 2: split view matches camera height to the screen, with gap and rounded corners.
-pub const COMPOSITOR_VERSION: u32 = 2;
+pub const COMPOSITOR_VERSION: u32 = 3;
 
 pub const BUBBLE_MIN: f64 = 0.12;
 pub const BUBBLE_MAX: f64 = 0.35;
@@ -372,6 +372,8 @@ pub struct PlanInput<'a> {
     pub audio: AudioMix,
     pub screen_offset_nanos: i64,
     pub camera_offset_nanos: i64,
+    /// Strokes to draw, on the source timeline (already filtered by the edits).
+    pub ink: &'a [InkStroke],
 }
 
 /// Intersect the trim with the source and return `(start, end)`.
@@ -426,6 +428,13 @@ pub fn build_render_plan(input: PlanInput<'_>) -> RenderPlan {
         camera_offset_nanos: input.camera_offset_nanos,
         keyframes,
         audio: input.audio,
+        // Keep strokes visible at some point of the trimmed range, moved to output time.
+        ink: input
+            .ink
+            .iter()
+            .filter(|k| !k.points.is_empty() && k.start_nanos() < end && k.gone_nanos() > start)
+            .map(|k| k.shifted(-start))
+            .collect(),
     }
 }
 
@@ -595,6 +604,7 @@ mod tests {
             audio: AudioMix { microphone_gain: 1.0, system_audio_gain: 1.0 },
             screen_offset_nanos: 0,
             camera_offset_nanos: 0,
+            ink: &[],
         });
         assert_eq!(plan.source_start_nanos, 3 * s);
         assert_eq!(plan.duration_nanos, 5 * s);
@@ -615,5 +625,81 @@ mod tests {
         assert_eq!(effective_trim(Some(Trim { start_nanos: -5, end_nanos: 99 }), 50), (0, 50));
         assert_eq!(effective_trim(Some(Trim { start_nanos: 40, end_nanos: 10 }), 50), (40, 40));
         assert_eq!(effective_trim(None, 50), (0, 50));
+    }
+
+    fn stroke(id: &str, from: i64, to: i64) -> InkStroke {
+        use tandem_protocol::{InkPoint, InkTool};
+        InkStroke {
+            id: id.into(),
+            tool: InkTool::Pen,
+            color: "#7c5cff".into(),
+            width: 0.004,
+            points: vec![InkPoint { x: 0.1, y: 0.1, t_nanos: from }, InkPoint { x: 0.2, y: 0.2, t_nanos: to }],
+            persistent: false,
+            cleared_nanos: None,
+        }
+    }
+
+    #[test]
+    fn locked_ink_stays_until_cleared_and_clears_cut_fading_ink() {
+        use tandem_protocol::{clear_ink, INK_FADE_NANOS};
+        let s = 1_000_000_000;
+        let locked = InkStroke { persistent: true, ..stroke("locked", s, 2 * s) };
+        assert_eq!(locked.opacity_at(60 * s), 1.0);
+        assert_eq!(locked.gone_nanos(), i64::MAX);
+        let mut all = vec![locked, stroke("fading", 9 * s, 9 * s + 1), stroke("later", 20 * s, 21 * s)];
+        clear_ink(&mut all, 10 * s);
+        assert_eq!(all[0].cleared_nanos, Some(10 * s));
+        assert_eq!(all[1].cleared_nanos, Some(10 * s)); // cut short of its 3 s hold
+        assert_eq!(all[2].cleared_nanos, None); // not drawn yet
+        assert_close(all[0].opacity_at(10 * s + INK_FADE_NANOS / 2), 0.5);
+        assert_eq!(all[0].gone_nanos(), 10 * s + INK_FADE_NANOS);
+        // Trimming moves the clear with the stroke.
+        assert_eq!(all[0].shifted(-5 * s).cleared_nanos, Some(5 * s));
+    }
+
+    #[test]
+    fn plan_keeps_ink_visible_in_trim_on_output_time() {
+        use tandem_protocol::{INK_FADE_NANOS, INK_HOLD_NANOS};
+        let s = 1_000_000_000;
+        let base = Composition::default();
+        let ink = vec![
+            stroke("before", 0, s / 2), // gone at 4.1 s: before the trim
+            stroke("fading", s, 1_800_000_000), // fades 4.8–5.4 s: mid-fade at the trim start
+            stroke("inside", 6 * s, 7 * s),
+            stroke("after", 9 * s, 9 * s + 1), // starts after trim end
+        ];
+        let plan = build_render_plan(PlanInput {
+            media: media(1920, 1080, None),
+            fps: 30,
+            background: "#000000",
+            source_duration_nanos: 10 * s,
+            trim: Some(Trim { start_nanos: 5 * s, end_nanos: 8 * s }),
+            events: &[],
+            fallback: base,
+            audio: AudioMix { microphone_gain: 1.0, system_audio_gain: 1.0 },
+            screen_offset_nanos: 0,
+            camera_offset_nanos: 0,
+            ink: &ink,
+        });
+        let ids: Vec<&str> = plan.ink.iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(ids, ["fading", "inside"]);
+        assert_eq!(plan.ink[1].start_nanos(), s);
+        // The fading stroke is part-way through its fade at output 0.
+        let o = plan.ink[0].opacity_at(0);
+        assert!(o > 0.0 && o < 1.0, "{o}");
+        assert_eq!(plan.ink[0].opacity_at(INK_FADE_NANOS + INK_HOLD_NANOS), 0.0);
+    }
+
+    #[test]
+    fn ink_appears_as_drawn_and_fades_after_hold() {
+        use tandem_protocol::{INK_FADE_NANOS, INK_HOLD_NANOS};
+        let k = stroke("a", 100, 200);
+        assert_eq!(k.opacity_at(99), 0.0);
+        assert_eq!(k.visible_points(150), 1);
+        assert_eq!(k.visible_points(200), 2);
+        assert_eq!(k.opacity_at(200 + INK_HOLD_NANOS), 1.0);
+        assert_close(k.opacity_at(200 + INK_HOLD_NANOS + INK_FADE_NANOS / 2), 0.5);
+        assert_eq!(k.opacity_at(k.gone_nanos()), 0.0);
     }
 }
