@@ -17,7 +17,10 @@ export function formatDate(iso: string): string {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-const isMac = navigator.userAgent.includes("Mac");
+export const isMac = navigator.userAgent.includes("Mac");
+
+/** What the system file browser is called. */
+export const fileManager = isMac ? "Finder" : "File Explorer";
 
 /** "Alt+Shift+R" → "⌥⇧R" on macOS, unchanged elsewhere. */
 export function prettyShortcut(accel: string): string {

@@ -6,6 +6,7 @@ import mark from "./assets/mark.svg";
 import "./styles.css";
 import { api, events } from "./lib/api";
 import { useApp } from "./lib/store";
+import { isMac } from "./lib/format";
 import { usable } from "./lib/permissions";
 import { Onboarding } from "./views/Onboarding";
 import { Recorder } from "./views/Recorder";
@@ -14,6 +15,9 @@ import { Library } from "./views/Library";
 import { SettingsPanel } from "./views/SettingsPanel";
 import { Countdown, Toolbar } from "./views/Overlays";
 import { InkOverlay } from "./views/InkOverlay";
+
+// macOS windows draw their content under the title bar; elsewhere the system frame stays.
+document.documentElement.dataset.platform = isMac ? "mac" : "other";
 
 type Route = { name: "onboarding" } | { name: "recorder" } | { name: "library" } | { name: "review"; dir: string };
 

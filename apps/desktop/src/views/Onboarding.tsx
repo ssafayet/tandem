@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import logo from "../assets/logo.svg";
 import { api, errorMessage } from "../lib/api";
 import { useApp } from "../lib/store";
+import { isMac } from "../lib/format";
 import { usable } from "../lib/permissions";
 import type { PermissionKind } from "../bindings/PermissionKind";
 import type { PermissionStatus } from "../bindings/PermissionStatus";
@@ -124,7 +125,11 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         <>
           <div className="stack" style={{ textAlign: "center", padding: "8px 0 0" }}>
             <h1>Allow access</h1>
-            <p className="muted">Your Mac asks once for each. You can change these later in System Settings.</p>
+            <p className="muted">
+              {isMac
+                ? "Your Mac asks once for each. You can change these later in System Settings."
+                : "Windows allows these unless they are turned off in Settings → Privacy & security."}
+            </p>
           </div>
           <div className="card">
             {PERMS.map(({ kind, title, why, required, icon: Icon }) => {
