@@ -1,6 +1,6 @@
 # Tandem — Implementation plan
 
-Tandem is a free, open-source (Apache-2.0), local-first screen + camera recorder.
+Tandem is a free, open-source (MIT), local-first screen + camera recorder.
 macOS first; Windows and Linux follow behind the same helper contract.
 
 Baseline spec: `Local-Screen-Camera-Recorder-Spec-v1.md` (v1.0, 3 Dec 2026). This plan records

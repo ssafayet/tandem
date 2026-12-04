@@ -142,7 +142,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
       <p className="faint" style={{ fontSize: 12 }}>
-        Tandem {info?.version} · Free and open source (Apache-2.0) · Works offline, sends nothing anywhere.
+        Tandem {info?.version} · Free and open source (MIT) · Works offline, sends nothing anywhere.
       </p>
     </Modal>
   );

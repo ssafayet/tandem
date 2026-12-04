@@ -1,7 +1,7 @@
 {
   "name": "tandem-workspace",
   "private": true,
-  "license": "Apache-2.0",
+  "license": "MIT",
   "scripts": {
     "dev": "pnpm --filter @tandem/desktop tauri dev",
     "build": "pnpm --filter @tandem/desktop tauri build",

@@ -51,4 +51,4 @@ cargo run -p tandem-conformance -- apps/desktop/src-tauri/binaries/tandem-captur
 
 ## License
 
-Apache-2.0. Commercial use is welcome; there is no paid tier.
+MIT. Commercial use is welcome; there is no paid tier.
