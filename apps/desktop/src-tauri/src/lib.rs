@@ -50,7 +50,7 @@ pub fn run() {
             let _ = scope.allow_directory(&state.cache_dir, true);
 
             if let Some(main) = app.get_webview_window("main") {
-                windows::exclude_from_capture(&main);
+                windows::check_excluded(&main);
             }
             tray::build(app.handle())?;
             spawn_event_loop(state.clone());

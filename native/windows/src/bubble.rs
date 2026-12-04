@@ -180,8 +180,10 @@ fn ui_thread(state: Arc<Mutex<State>>, hwnd_out: Arc<AtomicIsize>, cameras: Arc<
         };
         RegisterClassW(&class);
         let ctx = Box::into_raw(Box::new(Ctx { state, cameras, surface: None }));
+        let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        // Created without WS_EX_LAYERED: see the capture exclusion below.
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            ex_style,
             w!("TandemCameraBubble"),
             w!("Tandem Camera"),
             WS_POPUP,
@@ -200,10 +202,13 @@ fn ui_thread(state: Arc<Mutex<State>>, hwnd_out: Arc<AtomicIsize>, cameras: Arc<
             return;
         };
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx as isize);
-        // Never in any capture, including our own screen track.
+        // Never in any capture, including our own screen track. Windows refuses this for a
+        // per-pixel-alpha layered window (ERROR_NOT_ENOUGH_MEMORY), but keeps it when the
+        // window becomes layered afterwards, so exclude first and layer second.
         if let Err(e) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
             output::log(format!("camera bubble cannot be excluded from capture: {e}"));
         }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex_style | WS_EX_LAYERED).0 as isize);
         SetTimer(Some(hwnd), TIMER_FRAME, 33, None);
         hwnd_out.store(hwnd.0 as isize, Ordering::SeqCst);
         let _ = ready.send(());

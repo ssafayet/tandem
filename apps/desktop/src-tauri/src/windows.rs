@@ -1,11 +1,11 @@
 //! Window management. No Tandem window may appear in a recording: on macOS the helper
 //! excludes the app's process from capture; on Windows each window asks to be left out
-//! (`exclude_from_capture`).
+//! (`hidden_from_capture`, checked by `check_excluded`).
 
 use std::path::Path;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,7 +39,7 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
     if let Some(existing) = app.get_webview_window(label) {
         return Some(existing);
     }
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#/{route}").into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#/{route}").into()))
         .title("Tandem")
         .inner_size(w, h)
         .resizable(false)
@@ -49,29 +49,52 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
-        .visible(false)
+        .visible(false);
+    hidden_from_capture(builder)
         .build()
         .map_err(|e| eprintln!("[tandem] cannot open {label}: {e}"))
         .ok()
-        .inspect(exclude_from_capture)
+        .inspect(check_excluded)
 }
 
-/// Windows: keep this window out of every screen capture, ours included
-/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+). Elsewhere the helper handles exclusion.
+/// Windows: keep the window out of every screen capture, ours included
+/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+). It must be asked for while the window is
+/// created: once WebView2 is attached, `SetWindowDisplayAffinity` fails (and turns a
+/// transparent window white), so it cannot be added afterwards. The main window gets the
+/// same through `tauri.windows.conf.json`. Elsewhere the helper handles exclusion.
+fn hidden_from_capture<'a, R: Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+    if cfg!(windows) {
+        b.content_protected(true)
+    } else {
+        b
+    }
+}
+
+/// Windows: log, to `tandem.log`, a window that is not excluded from capture after all,
+/// for example on Windows 10 before version 2004, which lacks `WDA_EXCLUDEFROMCAPTURE`.
 #[cfg(windows)]
-pub fn exclude_from_capture(w: &WebviewWindow) {
+pub fn check_excluded(w: &WebviewWindow) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
-    if let Ok(h) = w.hwnd() {
-        // SAFETY: a live top-level window handle owned by this process.
-        if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(h.0), WDA_EXCLUDEFROMCAPTURE) } {
-            eprintln!("[tandem] cannot exclude {} from capture: {e}", w.label());
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    let Ok(h) = w.hwnd() else { return };
+    let mut affinity = 0u32;
+    // SAFETY: a live top-level window handle owned by this process.
+    let read = unsafe { GetWindowDisplayAffinity(HWND(h.0), &mut affinity) };
+    if read.is_err() || affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+        let msg = format!("window '{}' is not excluded from capture (affinity {affinity:#x}); it may appear in recordings", w.label());
+        eprintln!("[tandem] {msg}");
+        if let Ok(dir) = w.app_handle().path().app_log_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tandem.log")) {
+                use std::io::Write;
+                let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn exclude_from_capture(_w: &WebviewWindow) {}
+pub fn check_excluded(_w: &WebviewWindow) {}
 
 pub fn show_countdown(app: &AppHandle) {
     let app2 = app.clone();
@@ -159,7 +182,7 @@ pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
         if app2.get_webview_window("ink").is_some() {
             return;
         }
-        let built = WebviewWindowBuilder::new(&app2, "ink", WebviewUrl::App("index.html#/ink".into()))
+        let builder = WebviewWindowBuilder::new(&app2, "ink", WebviewUrl::App("index.html#/ink".into()))
             .title("Tandem drawing")
             .position(x, y)
             .inner_size(w, h)
@@ -171,11 +194,12 @@ pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
             .visible_on_all_workspaces(true)
             .skip_taskbar(true)
             .focused(false)
-            .visible(false)
-            .build();
-        match built {
+            .visible(false);
+        match hidden_from_capture(builder).build() {
             Ok(win) => {
-                exclude_from_capture(&win);
+                check_excluded(&win);
+                // Click-through from the start. On Windows this also makes the window layered,
+                // which it then stays (see `set_click_through`).
                 let _ = win.set_ignore_cursor_events(true);
                 place_over_display(&win, x, y, w, h);
                 let _ = win.show();
@@ -192,15 +216,51 @@ pub fn set_ink_interactive(app: &AppHandle, on: bool) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = app2.get_webview_window("ink") {
-            let _ = w.set_ignore_cursor_events(!on);
+            set_click_through(&w, !on);
             if on {
                 focus::remember_frontmost();
                 let _ = w.set_focus();
+                // Focusing can make tao rewrite the window's styles from its own flags.
+                set_click_through(&w, false);
             } else {
                 focus::restore_frontmost();
             }
         }
     });
+}
+
+/// Windows: toggle only `WS_EX_TRANSPARENT` and keep `WS_EX_LAYERED`, as Electron's
+/// `setIgnoreMouseEvents` does for transparent windows. tao's `set_ignore_cursor_events`
+/// adds and removes both, and a WebView2 window that leaves the layered state and comes back
+/// stays opaque white.
+#[cfg(windows)]
+fn set_click_through(w: &WebviewWindow, on: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let Ok(h) = w.hwnd() else { return };
+    let hwnd = HWND(h.0);
+    // SAFETY: a live top-level window handle owned by this process, on the main thread.
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut new = old | WS_EX_LAYERED.0;
+        if on {
+            new |= WS_EX_TRANSPARENT.0;
+        } else {
+            new &= !WS_EX_TRANSPARENT.0;
+        }
+        if new != old {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new as isize);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_click_through(w: &WebviewWindow, on: bool) {
+    let _ = w.set_ignore_cursor_events(on);
 }
 
 #[cfg(target_os = "macos")]
