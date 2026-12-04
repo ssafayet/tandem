@@ -18,7 +18,7 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use crate::mf;
 use crate::output::log;
-use crate::util::{self, err, err_action, hns_to_nanos, now_nanos, AssertSend, Context, Result};
+use crate::util::{self, err, err_action, hns_to_nanos, now_nanos, Context, Result};
 
 pub fn list() -> Vec<Device> {
     let mut out = Vec::new();
@@ -69,23 +69,31 @@ struct Open {
     users: HashSet<&'static str>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    /// Shut down to wake a reader blocked in ReadSample.
-    source: AssertSend<IMFMediaSource>,
     format: VideoFormat,
 }
+
+/// How long closing waits for the camera thread before leaving it to finish on its own.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 impl Open {
     fn alive(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
+    /// Never blocks for long. Shutting the source down from here while the camera thread
+    /// is inside ReadSample deadlocks both (seen when security software holds the camera),
+    /// so the camera thread shuts its own source down once ReadSample returns.
     fn close(mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        unsafe {
-            let _ = self.source.0.Shutdown();
+        let Some(t) = self.thread.take() else { return };
+        let deadline = Instant::now() + CLOSE_WAIT;
+        while !t.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        if let Some(t) = self.thread.take() {
+        if t.is_finished() {
             let _ = t.join();
+        } else {
+            log(format!("camera {} did not stop in time; it closes when the device responds", self.device_id));
         }
     }
 }
@@ -121,18 +129,18 @@ impl CameraHub {
         let shared = self.shared.lock().unwrap().clone();
         *shared.latest.lock().unwrap() = None;
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<Result<(VideoFormat, AssertSend<IMFMediaSource>)>>();
+        let (tx, rx) = mpsc::channel::<Result<VideoFormat>>();
         let (id, s2, stop2) = (device_id.to_string(), shared.clone(), stop.clone());
         let thread = util::spawn("camera", move || match Reader::open(&id, max_height.max(240), fps.max(1)) {
             Ok(reader) => {
-                let _ = tx.send(Ok((reader.format.clone(), AssertSend(reader.source.clone()))));
+                let _ = tx.send(Ok(reader.format.clone()));
                 reader.run(&s2, &stop2);
             }
             Err(e) => {
                 let _ = tx.send(Err(e));
             }
         });
-        let (format, source) = match rx.recv_timeout(Duration::from_secs(10)) {
+        let format = match rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(f)) => f,
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -143,7 +151,7 @@ impl CameraHub {
                 return Err(err_action("deviceBusy", "The camera did not open in time.", "chooseSource"));
             }
         };
-        *open = Some(Open { device_id: device_id.to_string(), users, stop, thread: Some(thread), source, format: format.clone() });
+        *open = Some(Open { device_id: device_id.to_string(), users, stop, thread: Some(thread), format: format.clone() });
         Ok(format)
     }
 
@@ -212,7 +220,9 @@ impl CameraHub {
             let f = self.latest().ok_or_else(|| err("noFrames", "The camera sent no picture."))?;
             let (w, h) = fit_within(f.frame.width, f.frame.height, p.max_size.max(16));
             let small = image::scale(tandem_media::Frame::as_ref(&f.frame), w, h);
-            image::write_jpeg(Path::new(&p.path), small.as_ref(), 85).ctx("writeFailed", "save camera snapshot")?;
+            let path = Path::new(&p.path);
+            util::ensure_parent(path).ctx("writeFailed", "save camera snapshot")?;
+            image::write_jpeg(path, small.as_ref(), 85).ctx("writeFailed", "save camera snapshot")?;
             Ok(ThumbnailResult { path: p.path.clone(), width: w, height: h })
         })();
         self.release("snapshot");
@@ -328,6 +338,10 @@ impl Reader {
             let (mut flags, mut ts) = (0u32, 0i64);
             let mut sample: Option<IMFSample> = None;
             let r = unsafe { self.reader.ReadSample(STREAM, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)) };
+            // Closed while waiting: a late frame must not reach a newer reader's users.
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             if let Err(e) = r {
                 lost = Some(format!("The camera stopped: {}", e.message()));
                 break;

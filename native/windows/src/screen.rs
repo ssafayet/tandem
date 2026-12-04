@@ -315,6 +315,8 @@ pub fn thumbnail(p: &ThumbnailParams) -> Result<ThumbnailResult> {
     let frame = frame.map_err(|_| err_action("noFrames", "No picture arrived from this source.", "chooseSource"))?;
     let (w, h) = crate::camera::fit_within(frame.width, frame.height, p.max_size.max(16));
     let small = image::scale(Frame::as_ref(&frame), w, h);
-    image::write_png(Path::new(&p.path), small.as_ref()).ctx("writeFailed", "save thumbnail")?;
+    let path = Path::new(&p.path);
+    crate::util::ensure_parent(path).ctx("writeFailed", "save thumbnail")?;
+    image::write_png(path, small.as_ref()).ctx("writeFailed", "save thumbnail")?;
     Ok(ThumbnailResult { path: p.path.clone(), width: w, height: h })
 }

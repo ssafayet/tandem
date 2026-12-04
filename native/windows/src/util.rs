@@ -44,6 +44,15 @@ impl<T> Context<T> for std::io::Result<T> {
     }
 }
 
+/// Create the folder a requested output file goes into. The app names files in folders it
+/// has not made (e.g. `<cache>/thumbnails/`), as the macOS helper creates them too.
+pub fn ensure_parent(path: &std::path::Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => std::fs::create_dir_all(dir),
+        _ => Ok(()),
+    }
+}
+
 fn qpc_frequency() -> i64 {
     static FREQ: OnceLock<i64> = OnceLock::new();
     *FREQ.get_or_init(|| {
