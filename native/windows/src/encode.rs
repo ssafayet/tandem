@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, GUID};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Variant::VARIANT;
 
@@ -256,6 +257,30 @@ fn h264_candidates(hardware: bool) -> Vec<IMFActivate> {
     mf::enum_transforms(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(output))
 }
 
+/// Hardware H.264 encoders that run on the GPU with this adapter LUID (MFTEnum2, Windows 10
+/// 1703+). Empty where MFTEnum2 is missing or the GPU has no encoder (common for one of the
+/// two GPUs in a laptop).
+fn h264_hardware_on(luid: windows::Win32::Foundation::LUID) -> Vec<IMFActivate> {
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    unsafe {
+        let Ok(attrs) = mf::attributes(1) else { return Vec::new() };
+        let bytes = std::slice::from_raw_parts(&luid as *const _ as *const u8, std::mem::size_of_val(&luid));
+        if attrs.SetBlob(&MFT_ENUM_ADAPTER_LUID, bytes).is_err() {
+            return Vec::new();
+        }
+        let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count = 0u32;
+        let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+        if MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&output), &attrs, &mut list, &mut count).is_err() || list.is_null() {
+            return Vec::new();
+        }
+        let items = std::slice::from_raw_parts_mut(list, count as usize);
+        let result = items.iter_mut().filter_map(|a| a.take()).collect();
+        windows::Win32::System::Com::CoTaskMemFree(Some(list as *const _));
+        result
+    }
+}
+
 pub fn hardware_h264_available() -> bool {
     std::env::var_os("TANDEM_SOFTWARE_ENCODER").is_none() && !h264_candidates(true).is_empty()
 }
@@ -313,10 +338,53 @@ impl H264Encoder {
         Err(last)
     }
 
+    /// A hardware encoder on the export GPU that takes NV12 textures directly, if that GPU has
+    /// one and it passes a trial with GPU frames. `black` makes NV12 textures for the trial.
+    pub fn new_gpu(width: u32, height: u32, fps: u32, bitrate: u32, gpu: &crate::gpu::Gpu, black: &dyn Fn() -> Result<ID3D11Texture2D>) -> Result<Self> {
+        if std::env::var_os("TANDEM_SOFTWARE_ENCODER").is_some() {
+            return Err(err("encoderFailed", "software encoding requested"));
+        }
+        let mut last = err("encoderFailed", "no hardware encoder on this GPU");
+        for (i, activate) in h264_hardware_on(gpu.luid).iter().enumerate() {
+            let attempt = Self::configure_with(activate, width, height, fps, bitrate, Some(&gpu.manager)).and_then(|mut e| {
+                e.trial_with(&|pts, dur| crate::gpu::texture_sample(&black()?, pts, dur))?;
+                drop(e);
+                // A fresh instance from a fresh activation object: the trial ended its stream
+                // and shut its activation object down.
+                let fresh = h264_hardware_on(gpu.luid);
+                let a = fresh.get(i).ok_or_else(|| err("encoderFailed", "the encoder went away"))?;
+                Self::configure_with(a, width, height, fps, bitrate, Some(&gpu.manager))
+            });
+            match attempt {
+                Ok(e) => {
+                    log(format!("H.264: hardware encoder at {width}x{height}, GPU frames"));
+                    return Ok(e);
+                }
+                Err(e) => {
+                    log(format!("H.264: GPU-frame encoding unavailable: {}", e.message));
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
     fn configure(activate: &IMFActivate, width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self> {
+        Self::configure_with(activate, width, height, fps, bitrate, None)
+    }
+
+    fn configure_with(activate: &IMFActivate, width: u32, height: u32, fps: u32, bitrate: u32, d3d: Option<&IMFDXGIDeviceManager>) -> Result<Self> {
         unsafe {
             let mut mft = Mft::activate(activate, "create H.264 encoder")?;
             let t = &mft.transform;
+            if let Some(manager) = d3d {
+                // The device goes in before any media type.
+                let aware = t.GetAttributes().ok().and_then(|a| a.GetUINT32(&MF_SA_D3D11_AWARE).ok()) == Some(1);
+                if !aware {
+                    return Err(err("encoderFailed", "the encoder does not take Direct3D 11 frames"));
+                }
+                t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize).ctx("encoderFailed", "give the encoder the GPU")?;
+            }
             // Encoders read these when the types are negotiated, so they go first.
             let codec = t.cast::<ICodecAPI>().ok();
             if let Some(api) = &codec {
@@ -361,10 +429,14 @@ impl H264Encoder {
     /// reorders frames (B-frames it would not turn off), which the muxer cannot take.
     fn trial(&mut self) -> Result<()> {
         let frame = black_nv12(self.width, self.height);
+        self.trial_with(&|pts, dur| mf::sample_from(&frame, pts, dur))
+    }
+
+    fn trial_with(&mut self, sample: &dyn Fn(i64, i64) -> Result<IMFSample>) -> Result<()> {
         let step = 1_000_000_000 / self.fps.max(1) as i64;
         let mut out = Vec::new();
         for i in 0..8 {
-            out.extend(self.encode(&frame, i * step, step, i == 0)?);
+            out.extend(self.encode_sample(&sample(i * step, step)?, i == 0)?);
         }
         out.extend(self.finish()?);
         if out.is_empty() {
@@ -378,13 +450,17 @@ impl H264Encoder {
 
     /// Encode one NV12 frame (`width * height * 3 / 2` bytes) at `pts` ns.
     pub fn encode(&mut self, nv12: &[u8], pts: i64, duration: i64, force_keyframe: bool) -> Result<Vec<Encoded>> {
+        self.encode_sample(&mf::sample_from(nv12, pts, duration)?, force_keyframe)
+    }
+
+    /// Encode a prepared sample (system memory, or a GPU texture for a `new_gpu` encoder).
+    pub fn encode_sample(&mut self, sample: &IMFSample, force_keyframe: bool) -> Result<Vec<Encoded>> {
         if force_keyframe {
             if let Some(api) = &self.codec {
                 set_codec(api, &CODECAPI_AVEncVideoForceKeyFrame, 1u32);
             }
         }
-        let sample = mf::sample_from(nv12, pts, duration)?;
-        let out = self.mft.push(&sample)?;
+        let out = self.mft.push(sample)?;
         out.iter().map(to_encoded_video).collect()
     }
 

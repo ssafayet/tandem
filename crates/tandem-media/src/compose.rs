@@ -220,7 +220,7 @@ fn rounded_rect(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Option<Path> {
 }
 
 /// `#rrggbb` → RGB; anything else is black (as in the macOS exporter).
-fn hex_rgb(hex: &str) -> [u8; 3] {
+pub fn hex_rgb(hex: &str) -> [u8; 3] {
     let s = hex.trim();
     let s = s.strip_prefix('#').unwrap_or(s);
     if s.len() != 6 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {

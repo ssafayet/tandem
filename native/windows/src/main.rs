@@ -16,6 +16,8 @@ mod encode;
 #[cfg(windows)]
 mod export;
 #[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
 mod helper;
 #[cfg(windows)]
 mod mf;

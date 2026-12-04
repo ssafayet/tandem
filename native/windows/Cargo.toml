@@ -19,6 +19,7 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 windows-core = "0.62"
+windows-numerics = "0.3"
 windows = { version = "0.62", features = [
   "Foundation",
   "Graphics",
@@ -29,6 +30,8 @@ windows = { version = "0.62", features = [
   "Win32_Devices_FunctionDiscovery",
   "Win32_Devices_Display",
   "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",

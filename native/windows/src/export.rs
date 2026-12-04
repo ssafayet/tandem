@@ -4,21 +4,24 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tandem_media::audio::{mix_into, remix, to_i16};
 use tandem_media::color::bgra_to_nv12;
 use tandem_media::compose::Compositor;
 use tandem_media::mp4::{Codec, Mp4Writer, Sample};
 use tandem_media::{Frame, FrameRef};
-use tandem_protocol::{Event, ExportParams, HelperError};
+use tandem_protocol::{Event, ExportParams, HelperError, RenderPlan};
 use windows::core::{Interface, GUID, HSTRING};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
 use crate::encode::{AacEncoder, Encoded, H264Encoder};
+use crate::gpu::{Canvas, Gpu, GpuFrame, Nv12Converter};
 use crate::mf;
 use crate::output;
 use crate::util::{err, hns_to_nanos, Context, Result};
@@ -86,26 +89,55 @@ fn failed(e: impl std::fmt::Display) -> HelperError {
 }
 
 fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
+    // TANDEM_EXPORT_CPU=1 forces the CPU path (for comparison, or a misbehaving driver).
+    let gpu = if std::env::var_os("TANDEM_EXPORT_CPU").is_some() {
+        None
+    } else {
+        match Gpu::new() {
+            Ok(g) => Some(Rc::new(g)),
+            Err(e) => {
+                output::log(format!("export on the CPU: {}", e.message));
+                None
+            }
+        }
+    };
+    if let Some(gpu) = gpu {
+        crate::gpu::describe(&gpu);
+        match run_with(p, cancel, Some(gpu)) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code == "cancelled" => return Err(e),
+            // Driver reset, GPU switched, a decoder or format the GPU path cannot take...
+            // The CPU path handles every file the recorder writes.
+            Err(e) => output::log(format!("GPU export failed ({}); exporting on the CPU instead", e.message)),
+        }
+    }
+    run_with(p, cancel, None)
+}
+
+fn run_with(p: &ExportParams, cancel: &AtomicBool, gpu: Option<Rc<Gpu>>) -> Result<()> {
+    let began = Instant::now();
     let plan = &p.plan;
     let (w, h, fps) = (plan.width & !1, plan.height & !1, plan.fps.max(1));
     let start = plan.source_start_nanos;
     let duration = plan.duration_nanos;
-    let mut screen = p.tracks.screen.as_deref().map(|f| VideoSource::open(f, plan.screen_offset_nanos, start)).transpose()?;
-    let mut camera = p.tracks.camera.as_deref().map(|f| VideoSource::open(f, plan.camera_offset_nanos, start)).transpose()?;
+    let mut screen = p.tracks.screen.as_deref().map(|f| VideoSource::open(f, plan.screen_offset_nanos, start, gpu.clone())).transpose()?;
+    let mut camera = p.tracks.camera.as_deref().map(|f| VideoSource::open(f, plan.camera_offset_nanos, start, gpu.clone())).transpose()?;
     let mut mic = p.tracks.microphone.as_deref().map(|f| AudioSource::open(f, start)).transpose()?;
     let mut system = p.tracks.system_audio.as_deref().map(|f| AudioSource::open(f, start)).transpose()?;
     let has_audio = mic.is_some() || system.is_some();
 
-    let mut video = H264Encoder::new(w, h, fps, p.video_bitrate.max(500_000))?;
+    let bitrate = p.video_bitrate.max(500_000);
+    let mut painter = match gpu {
+        Some(gpu) => Painter::gpu(gpu, w, h, fps, bitrate)?,
+        None => Painter::Cpu { compositor: Compositor::new(w, h), nv12: vec![0u8; (w * h * 3 / 2) as usize], encoder: H264Encoder::new(w, h, fps, bitrate)? },
+    };
     let mut audio = if has_audio { Some(AacEncoder::new(RATE, 2, p.audio_bitrate.max(96_000))?) } else { None };
     let mut out = Output { path: PathBuf::from(&p.output_path), writer: None, has_audio, width: w, height: h, pending_audio: Vec::new() };
 
-    let mut compositor = Compositor::new(w, h);
     let frames = ((duration as i128 * fps as i128 + 999_999_999) / 1_000_000_000) as i64;
     let step = 1_000_000_000 / fps as i64;
     let total_samples = (duration as i128 * RATE as i128 / 1_000_000_000) as u64;
     let mut audio_pos = 0u64;
-    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
     let mut last_progress = Instant::now();
     let (mg, sg) = (plan.audio.microphone_gain.clamp(0.0, 2.0) as f32, plan.audio.system_audio_gain.clamp(0.0, 2.0) as f32);
 
@@ -130,6 +162,7 @@ fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
         Ok(())
     };
 
+    let mut timing = Timing::default();
     let result = (|| -> Result<()> {
         for i in 0..frames {
             if cancel.load(Ordering::Relaxed) {
@@ -137,6 +170,7 @@ fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
             }
             let t = (i as i128 * 1_000_000_000 / fps as i128) as i64;
             let src_t = start + t;
+            let t0 = Instant::now();
             let s = match screen.as_mut() {
                 Some(v) => v.frame_at(src_t, i64::MAX)?,
                 None => None,
@@ -145,11 +179,11 @@ fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
                 Some(v) => v.frame_at(src_t, CAMERA_HOLD)?,
                 None => None,
             };
-            let canvas = compositor.render(plan, t, s.as_deref().map(Frame::as_ref), c.as_deref().map(Frame::as_ref));
-            let (y, uv) = nv12.split_at_mut((w * h) as usize);
-            bgra_to_nv12(FrameRef::new(canvas, w, h), y, uv);
-            let encoded = video.encode(&nv12, t, step, i % (fps as i64 * 2) == 0)?;
-            out.video(&video, encoded)?;
+            let t1 = Instant::now();
+            let encoded = painter.frame(plan, t, step, i % (fps as i64 * 2) == 0, s.as_ref(), c.as_ref())?;
+            out.video(painter.encoder(), encoded)?;
+            timing.decode += t1 - t0;
+            timing.paint += t1.elapsed();
             let until = ((i + 1) as u128 * RATE as u128 / fps as u128) as u64;
             feed_audio(until.min(total_samples), &mut audio, &mut out, &mut mic, &mut system)?;
             if last_progress.elapsed().as_millis() >= 250 {
@@ -158,8 +192,8 @@ fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
             }
         }
         feed_audio(total_samples, &mut audio, &mut out, &mut mic, &mut system)?;
-        let rest = video.finish()?;
-        out.video(&video, rest)?;
+        let rest = painter.encoder().finish()?;
+        out.video(painter.encoder(), rest)?;
         if let Some(a) = audio.as_mut() {
             let rest = a.finish()?;
             out.audio(rest)?;
@@ -170,9 +204,132 @@ fn run(p: &ExportParams, cancel: &AtomicBool) -> Result<()> {
         out.abort();
     } else {
         output::event(Event::ExportProgress { job_id: p.job_id.clone(), fraction: 1.0 });
+        let secs = began.elapsed().as_secs_f64();
+        let per = |d: Duration| d.as_secs_f64() * 1000.0 / frames.max(1) as f64;
+        output::log(format!(
+            "export: {frames} frames {w}x{h} in {secs:.1}s ({:.0} fps) on the {}; per frame: decode {:.1} ms, draw+encode {:.1} ms",
+            frames as f64 / secs.max(0.001),
+            painter.describe(),
+            per(timing.decode),
+            per(timing.paint),
+        ));
     }
     result
 }
+
+#[derive(Default)]
+struct Timing {
+    decode: Duration,
+    paint: Duration,
+}
+
+/// A decoded picture: in system memory, or a texture on the export GPU.
+enum Pic {
+    Cpu(Arc<Frame>),
+    Gpu(Rc<GpuFrame>),
+}
+
+/// Draws each output frame and encodes it.
+enum Painter {
+    Cpu {
+        compositor: Compositor,
+        nv12: Vec<u8>,
+        encoder: H264Encoder,
+    },
+    Gpu {
+        gpu: Rc<Gpu>,
+        canvas: Canvas,
+        /// None: the GPU cannot write NV12; the canvas is read back and converted on the CPU.
+        conv: Option<Nv12Converter>,
+        /// The encoder takes GPU textures (same GPU, Direct3D 11 aware).
+        direct: bool,
+        encoder: H264Encoder,
+        bgra: Vec<u8>,
+        nv12: Vec<u8>,
+    },
+}
+
+impl Painter {
+    fn gpu(gpu: Rc<Gpu>, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Self> {
+        let canvas = Canvas::new(&gpu, w, h)?;
+        // TANDEM_GPU_NV12_OFF=1 exercises the path for GPUs whose video processor cannot
+        // write NV12.
+        let conv = match Nv12Converter::new(&gpu, &canvas, fps).and_then(|c| match std::env::var_os("TANDEM_GPU_NV12_OFF") {
+            Some(_) => Err(crate::util::err("gpuUnavailable", "NV12 on the GPU turned off")),
+            None => Ok(c),
+        }) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                output::log(format!("NV12 conversion on the CPU: {}", e.message));
+                None
+            }
+        };
+        let direct = conv.as_ref().and_then(|c| H264Encoder::new_gpu(w, h, fps, bitrate, &gpu, &|| c.black(&gpu)).ok());
+        let (encoder, direct) = match direct {
+            Some(e) => (e, true),
+            None => (H264Encoder::new(w, h, fps, bitrate)?, false),
+        };
+        Ok(Painter::Gpu { gpu, canvas, conv, direct, encoder, bgra: Vec::new(), nv12: vec![0u8; (w * h * 3 / 2) as usize] })
+    }
+
+    fn encoder(&mut self) -> &mut H264Encoder {
+        match self {
+            Painter::Cpu { encoder, .. } | Painter::Gpu { encoder, .. } => encoder,
+        }
+    }
+
+    fn describe(&self) -> &'static str {
+        match self {
+            Painter::Cpu { .. } => "CPU",
+            Painter::Gpu { conv: None, .. } => "GPU (NV12 and encoder input on the CPU)",
+            Painter::Gpu { direct: false, .. } => "GPU (encoder input read back)",
+            Painter::Gpu { .. } => "GPU",
+        }
+    }
+
+    fn frame(&mut self, plan: &RenderPlan, t: i64, step: i64, key: bool, s: Option<&Pic>, c: Option<&Pic>) -> Result<Vec<Encoded>> {
+        match self {
+            Painter::Cpu { compositor, nv12, encoder } => {
+                let cpu = |p: Option<&Pic>| match p {
+                    Some(Pic::Cpu(f)) => Some(f.clone()),
+                    _ => None,
+                };
+                let (s, c) = (cpu(s), cpu(c));
+                let canvas = compositor.render(plan, t, s.as_deref().map(Frame::as_ref), c.as_deref().map(Frame::as_ref));
+                let (w, h) = (plan.width & !1, plan.height & !1);
+                let (y, uv) = nv12.split_at_mut((w * h) as usize);
+                bgra_to_nv12(FrameRef::new(canvas, w, h), y, uv);
+                encoder.encode(nv12, t, step, key)
+            }
+            Painter::Gpu { gpu, canvas, conv, direct, encoder, bgra, nv12 } => {
+                let tex = |p: Option<&Pic>| match p {
+                    Some(Pic::Gpu(f)) => Some(f.clone()),
+                    _ => None,
+                };
+                let (s, c) = (tex(s), tex(c));
+                canvas.render(gpu, plan, t, s.as_deref(), c.as_deref())?;
+                match conv {
+                    Some(conv) if *direct => {
+                        let nv12_tex = conv.convert(gpu)?;
+                        encoder.encode_sample(&crate::gpu::texture_sample(&nv12_tex, t, step)?, key)
+                    }
+                    Some(conv) => {
+                        conv.convert_to_memory(gpu, nv12)?;
+                        encoder.encode(nv12, t, step, key)
+                    }
+                    None => {
+                        canvas.read_bgra(gpu, bgra)?;
+                        let (w, h) = (canvas.width, canvas.height);
+                        let (y, uv) = nv12.split_at_mut((w * h) as usize);
+                        bgra_to_nv12(FrameRef::new(bgra, w, h), y, uv);
+                        encoder.encode(nv12, t, step, key)
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 /// The output file, created once the encoder has produced its first keyframe.
 struct Output {
@@ -228,10 +385,13 @@ impl Output {
     }
 }
 
-fn open_reader(path: &str, video: bool) -> Result<IMFSourceReader> {
+fn open_reader(path: &str, video: bool, gpu: Option<&Gpu>) -> Result<IMFSourceReader> {
     unsafe {
-        let attrs = mf::attributes(1)?;
-        if video {
+        let attrs = match gpu {
+            Some(g) if video => crate::gpu::reader_attributes(g)?,
+            _ => mf::attributes(1)?,
+        };
+        if video && gpu.is_none() {
             let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
         }
         MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs).map_err(|e| err("exportFailed", format!("Cannot open {path}: {}", e.message())))
@@ -254,9 +414,12 @@ struct VideoSource {
     stride: i32,
     /// session time = file time + shift.
     shift: i64,
-    cur: Option<(i64, Arc<Frame>)>,
-    ahead: Option<(i64, Arc<Frame>)>,
+    cur: Option<(i64, Pic)>,
+    ahead: Option<(i64, Pic)>,
     eof: bool,
+    gpu: Option<Rc<Gpu>>,
+    /// GPU frames; one is free whenever neither `cur` nor `ahead` holds it.
+    pool: Vec<Rc<GpuFrame>>,
 }
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -264,8 +427,8 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 
 impl VideoSource {
-    fn open(path: &str, offset: i64, start: i64) -> Result<Self> {
-        let reader = open_reader(path, true)?;
+    fn open(path: &str, offset: i64, start: i64, gpu: Option<Rc<Gpu>>) -> Result<Self> {
+        let reader = open_reader(path, true, gpu.as_deref())?;
         unsafe {
             let _ = reader.SetStreamSelection(ALL, false);
             reader.SetStreamSelection(VIDEO, true).ctx("exportFailed", "video stream")?;
@@ -286,7 +449,7 @@ impl VideoSource {
                 }
                 _ => (w.min(cw).max(1), h.min(ch).max(1)),
             };
-            let mut s = Self { reader, width: cw, height: ch, crop, stride, shift: 0, cur: None, ahead: None, eof: false };
+            let mut s = Self { reader, width: cw, height: ch, crop, stride, shift: 0, cur: None, ahead: None, eof: false, gpu, pool: Vec::new() };
             // Where does the file's timeline start? Media Foundation may or may not honour
             // the first fragment's decode time; anchor the first sample at the track offset.
             if let Some((ts, f)) = s.read()? {
@@ -303,7 +466,7 @@ impl VideoSource {
     }
 
     /// The frame showing at session time `t`, if it is not older than `hold`.
-    fn frame_at(&mut self, t: i64, hold: i64) -> Result<Option<Arc<Frame>>> {
+    fn frame_at(&mut self, t: i64, hold: i64) -> Result<Option<Pic>> {
         loop {
             if self.ahead.is_none() && !self.eof {
                 self.ahead = self.read()?.map(|(ts, f)| (ts + self.shift, f));
@@ -314,12 +477,15 @@ impl VideoSource {
             }
         }
         Ok(match &self.cur {
-            Some((ts, f)) if t - ts <= hold => Some(f.clone()),
+            Some((ts, f)) if t - ts <= hold => Some(match f {
+                Pic::Cpu(f) => Pic::Cpu(f.clone()),
+                Pic::Gpu(f) => Pic::Gpu(f.clone()),
+            }),
             _ => None,
         })
     }
 
-    fn read(&mut self) -> Result<Option<(i64, Arc<Frame>)>> {
+    fn read(&mut self) -> Result<Option<(i64, Pic)>> {
         loop {
             let (mut flags, mut ts) = (0u32, 0i64);
             let mut sample: Option<IMFSample> = None;
@@ -339,10 +505,36 @@ impl VideoSource {
                 }
             }
             let Some(sample) = sample else { continue };
-            if let Some(f) = self.to_frame(&sample) {
-                return Ok(Some((hns_to_nanos(ts), Arc::new(f))));
+            if let Some(f) = self.to_pic(&sample)? {
+                return Ok(Some((hns_to_nanos(ts), f)));
             }
         }
+    }
+
+    fn to_pic(&mut self, sample: &IMFSample) -> Result<Option<Pic>> {
+        let Some(gpu) = self.gpu.clone() else { return Ok(self.to_frame(sample).map(|f| Pic::Cpu(Arc::new(f)))) };
+        let (w, h) = self.crop;
+        if let Some((tex, index, format, tw, th)) = crate::gpu::sample_texture(sample) {
+            let f = self.free_frame(&gpu, w.min(tw), h.min(th), format)?;
+            f.copy_from(&gpu, &tex, index);
+            return Ok(Some(Pic::Gpu(f)));
+        }
+        // A software decoder: upload its pixels.
+        let Some(frame) = self.to_frame(sample) else { return Ok(None) };
+        let f = self.free_frame(&gpu, frame.width, frame.height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        f.upload(&gpu, &frame.data, frame.width * 4);
+        Ok(Some(Pic::Gpu(f)))
+    }
+
+    /// A pooled GPU frame that neither `cur` nor `ahead` holds.
+    fn free_frame(&mut self, gpu: &Gpu, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Rc<GpuFrame>> {
+        self.pool.retain(|f| f.matches(w, h, format) || Rc::strong_count(f) > 1);
+        if let Some(f) = self.pool.iter().find(|f| Rc::strong_count(f) == 1 && f.matches(w, h, format)) {
+            return Ok(f.clone());
+        }
+        let f = Rc::new(GpuFrame::new(gpu, w, h, format)?);
+        self.pool.push(f.clone());
+        Ok(f)
     }
 
     fn to_frame(&self, sample: &IMFSample) -> Option<Frame> {
@@ -402,7 +594,7 @@ struct AudioSource {
 
 impl AudioSource {
     fn open(path: &str, start: i64) -> Result<Self> {
-        let reader = open_reader(path, false)?;
+        let reader = open_reader(path, false, None)?;
         unsafe {
             let _ = reader.SetStreamSelection(ALL, false);
             reader.SetStreamSelection(AUDIO, true).ctx("exportFailed", "audio stream")?;
