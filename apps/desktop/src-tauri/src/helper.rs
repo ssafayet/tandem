@@ -50,7 +50,11 @@ pub fn helper_path() -> PathBuf {
 impl HelperClient {
     pub async fn spawn(signals: broadcast::Sender<HelperSignal>) -> AppResult<Arc<HelperClient>> {
         let path = helper_path();
-        let mut child = Command::new(&path)
+        let mut cmd = Command::new(&path);
+        // A console program started from a GUI app would open a console window.
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

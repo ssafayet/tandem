@@ -3464,6 +3464,7 @@ dependencies = [
  "trash",
  "ts-rs",
  "uuid",
+ "windows",
 ]
 
 [[package]]

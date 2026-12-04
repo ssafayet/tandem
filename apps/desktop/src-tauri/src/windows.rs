@@ -1,5 +1,6 @@
-//! Window management. Every Tandem window belongs to the app process, which the helper
-//! excludes from capture, so none of them can appear in a recording.
+//! Window management. No Tandem window may appear in a recording: on macOS the helper
+//! excludes the app's process from capture; on Windows each window asks to be left out
+//! (`exclude_from_capture`).
 
 use std::path::Path;
 
@@ -52,7 +53,25 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
         .build()
         .map_err(|e| eprintln!("[tandem] cannot open {label}: {e}"))
         .ok()
+        .inspect(exclude_from_capture)
 }
+
+/// Windows: keep this window out of every screen capture, ours included
+/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+). Elsewhere the helper handles exclusion.
+#[cfg(windows)]
+pub fn exclude_from_capture(w: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    if let Ok(h) = w.hwnd() {
+        // SAFETY: a live top-level window handle owned by this process.
+        if let Err(e) = unsafe { SetWindowDisplayAffinity(HWND(h.0), WDA_EXCLUDEFROMCAPTURE) } {
+            eprintln!("[tandem] cannot exclude {} from capture: {e}", w.label());
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn exclude_from_capture(_w: &WebviewWindow) {}
 
 pub fn show_countdown(app: &AppHandle) {
     let app2 = app.clone();
@@ -156,8 +175,9 @@ pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
             .build();
         match built {
             Ok(win) => {
+                exclude_from_capture(&win);
                 let _ = win.set_ignore_cursor_events(true);
-                let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                place_over_display(&win, x, y, w, h);
                 let _ = win.show();
             }
             Err(e) => eprintln!("[tandem] cannot open the drawing layer: {e}"),
@@ -225,10 +245,65 @@ mod focus {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod focus {
+    use std::sync::Mutex;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+
+    static PREVIOUS: Mutex<Option<isize>> = Mutex::new(None);
+
+    pub fn remember_frontmost() {
+        // SAFETY: plain queries of the foreground window.
+        let h = unsafe { GetForegroundWindow() };
+        if !h.is_invalid() {
+            *PREVIOUS.lock().unwrap() = Some(h.0 as isize);
+        }
+    }
+
+    pub fn restore_frontmost() {
+        let Some(h) = PREVIOUS.lock().unwrap().take() else { return };
+        // SAFETY: the window may be gone; SetForegroundWindow then just fails. We hold the
+        // foreground (the drawing layer had focus), so Windows lets us hand it back.
+        unsafe {
+            let _ = SetForegroundWindow(HWND(h as *mut _));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod focus {
     pub fn remember_frontmost() {}
     pub fn restore_frontmost() {}
+}
+
+/// Cover a display given in desktop points. macOS uses one point space for every display.
+/// On Windows each display has its own scale, and the helper reports a display's origin as
+/// its physical origin divided by that scale; find that monitor and use its physical frame.
+#[cfg(not(windows))]
+fn place_over_display(win: &WebviewWindow, x: f64, y: f64, _w: f64, _h: f64) {
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+#[cfg(windows)]
+fn place_over_display(win: &WebviewWindow, x: f64, y: f64, w: f64, h: f64) {
+    let monitors = win.available_monitors().unwrap_or_default();
+    let found = monitors.iter().find(|m| {
+        let s = m.scale_factor();
+        let p = m.position();
+        (p.x as f64 / s - x).abs() < 2.0 && (p.y as f64 / s - y).abs() < 2.0
+    });
+    match found {
+        Some(m) => {
+            let _ = win.set_position(*m.position());
+            let _ = win.set_size(*m.size());
+        }
+        None => {
+            let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+            let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        }
+    }
 }
 
 /// Top-left of the ink window in desktop points, as the system actually placed it.
