@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p tandem-protocol -p tandem-core
+      - run: cargo test -p tandem-protocol -p tandem-core -p tandem-media
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
@@ -29,3 +29,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Conformance (read-only; CI has no screen permission)
         run: cargo run -p tandem-conformance -- native/macos/TandemCapture/.build/release/tandem-capture
+
+  windows-helper:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - run: cargo clippy -p tandem-capture-windows --release -- -D warnings
+      - run: cargo build -p tandem-capture-windows --release
+      - name: Conformance (read-only; CI has no camera or microphone)
+        run: cargo run -p tandem-conformance -- target/release/tandem-capture.exe
