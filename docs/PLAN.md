@@ -35,6 +35,11 @@ where we deviate and the decisions taken.
    with their timing (`ink.json`, journaled live) and drawn at render time through the screen layer,
    so they follow layout changes and can be hidden or removed after recording. The overlay that
    shows them live is a Tandem window and therefore excluded from capture like every other.
+8. **Teleprompter cues run on recorded time.** A script (SRT with its own timings, or plain text
+   timed at a speaking rate) becomes cues in `tandem-core::prompter`, fixed when recording starts.
+   The prompter shows the cue at recorded time plus an offset that next/previous line moves, so
+   pausing holds the script and nothing about the recording itself changes. The prompter is a
+   Tandem window, so it is excluded from capture with no extra work on any platform.
 
 ## Milestones
 
