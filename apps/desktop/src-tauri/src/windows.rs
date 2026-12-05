@@ -57,7 +57,8 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
 pub fn show_countdown(app: &AppHandle) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(w) = overlay(&app2, "countdown", "countdown", 220.0, 220.0) {
+        // 180px ring plus a 30px transparent gutter for its shadow (see `.countdown .ring`).
+        if let Some(w) = overlay(&app2, "countdown", "countdown", 240.0, 240.0) {
             let _ = w.center();
             let _ = w.show();
             let _ = w.set_focus();
@@ -71,7 +72,12 @@ pub fn close_countdown(app: &AppHandle) {
     }
 }
 
-const TOOLBAR_W: f64 = 420.0;
+/// Transparent margin around the toolbar pill, matching `.toolbar-wrap`'s padding. The pill's
+/// shadow has to fade out inside the window: one clipped at the window edge shows as a square.
+const TOOLBAR_GUTTER: f64 = 14.0;
+/// Wide enough for every control at once (warning, pause, mic, camera, layout, draw, clear,
+/// stop) plus the gutter on both sides; the pill is centred in it.
+const TOOLBAR_W: f64 = 540.0;
 
 /// Keep the toolbar above the ink overlay, which comes to the front of the ordinary
 /// always-on-top level whenever drawing starts. macOS only; elsewhere topmost windows keep
@@ -91,7 +97,8 @@ fn raise_above_overlays(w: &WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 fn raise_above_overlays(_w: &WebviewWindow) {}
-const TOOLBAR_H: f64 = 64.0;
+/// The 52px pill plus the gutter above and below.
+const TOOLBAR_H: f64 = 52.0 + 2.0 * TOOLBAR_GUTTER;
 
 pub fn show_toolbar(app: &AppHandle) {
     let app2 = app.clone();
@@ -102,7 +109,8 @@ pub fn show_toolbar(app: &AppHandle) {
             let size = monitor.size().to_logical::<f64>(scale);
             let pos = monitor.position().to_logical::<f64>(scale);
             let x = pos.x + (size.width - TOOLBAR_W) / 2.0;
-            let y = pos.y + size.height - TOOLBAR_H - 96.0;
+            // The pill sits 102px above the bottom of the screen.
+            let y = pos.y + size.height - TOOLBAR_H - (102.0 - TOOLBAR_GUTTER);
             let _ = w.set_position(tauri::LogicalPosition::new(x, y));
         }
         raise_above_overlays(&w);
