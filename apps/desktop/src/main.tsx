@@ -13,6 +13,7 @@ import { Library } from "./views/Library";
 import { SettingsPanel } from "./views/SettingsPanel";
 import { Countdown, Toolbar } from "./views/Overlays";
 import { InkOverlay } from "./views/InkOverlay";
+import { Prompter } from "./views/Prompter";
 
 type Route = { name: "onboarding" } | { name: "recorder" } | { name: "library" } | { name: "review"; dir: string };
 
@@ -105,13 +106,17 @@ function MainApp() {
   );
 }
 
-function OverlayApp({ kind }: { kind: "toolbar" | "countdown" | "ink" }) {
+type OverlayKind = "toolbar" | "countdown" | "ink" | "prompter";
+const OVERLAYS: readonly string[] = ["toolbar", "countdown", "ink", "prompter"] satisfies OverlayKind[];
+
+function OverlayApp({ kind }: { kind: OverlayKind }) {
   const init = useApp((s) => s.init);
   useEffect(() => {
     document.body.classList.add("transparent");
     void init();
   }, [init]);
   if (kind === "ink") return <InkOverlay />;
+  if (kind === "prompter") return <Prompter />;
   return kind === "toolbar" ? <Toolbar /> : <Countdown />;
 }
 
@@ -119,6 +124,6 @@ const hash = window.location.hash.replace(/^#\/?/, "");
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 root.render(
   <React.StrictMode>
-    {hash === "toolbar" || hash === "countdown" || hash === "ink" ? <OverlayApp kind={hash} /> : <MainApp />}
+    {OVERLAYS.includes(hash) ? <OverlayApp kind={hash as OverlayKind} /> : <MainApp />}
   </React.StrictMode>,
 );

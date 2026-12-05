@@ -6,6 +6,7 @@ import { prettyShortcut } from "../lib/format";
 import { applyChoice, choiceOf, LayoutPicker, Meter, Segmented, Switch } from "../components/controls";
 import { SourcePicker, Thumb } from "./SourcePicker";
 import { CompositionPreview } from "../components/CompositionPreview";
+import { ScriptSetup } from "../components/ScriptSetup";
 import type { RecordingMode } from "../bindings/RecordingMode";
 import type { Composition } from "../bindings/Composition";
 
@@ -214,6 +215,8 @@ export function Recorder() {
           )}
         </div>
       )}
+
+      <ScriptSetup />
 
       <div className="spacer" />
       {(error || sessionError) && (

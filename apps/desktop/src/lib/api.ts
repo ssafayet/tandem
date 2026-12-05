@@ -18,6 +18,7 @@ import type { RenderPlan } from "../bindings/RenderPlan";
 import type { ExportUpdate } from "../bindings/ExportUpdate";
 import type { InkStrokeInput } from "../bindings/InkStrokeInput";
 import type { InkLayout } from "../bindings/InkLayout";
+import type { Script } from "../bindings/Script";
 
 export function isAppError(e: unknown): e is AppError {
   return typeof e === "object" && e !== null && "code" in e && "message" in e;
@@ -52,6 +53,11 @@ export const api = {
   addInkStroke: (stroke: InkStrokeInput) => invoke<void>("add_ink_stroke", { stroke }),
   clearInk: () => invoke<void>("clear_ink"),
   inkLayout: () => invoke<InkLayout>("ink_layout"),
+  readScriptFile: (path: string) => invoke<string>("read_script_file", { path }),
+  parseScript: (text: string, wpm: number) => invoke<Script>("parse_script", { text, wpm }),
+  prompterScript: () => invoke<Script>("prompter_script"),
+  prompterStep: (step: 1 | -1) => invoke<void>("prompter_step", { step }),
+  setPrompterVisible: (visible: boolean) => invoke<void>("set_prompter_visible", { visible }),
   dismissSession: () => invoke<void>("dismiss_session"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   getProject: (dir: string) => invoke<ProjectDetail>("get_project", { dir }),

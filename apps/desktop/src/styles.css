@@ -352,6 +352,50 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16p
 .rec-card .meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; color: var(--text-2); padding: 40px; }
 
+/* ── Teleprompter ── Only you see it: the window is excluded from capture. Sizes must agree
+   with prompter_height() in windows.rs: 12px gutter, 14px padding, 20px header, two 5px gaps,
+   three lines of the current cue and one of the next. Always dark glass, whatever the theme. */
+.prompter-wrap { height: 100%; padding: 12px; overflow: hidden; }
+.prompter {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative; height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 5px;
+  padding: 14px 22px; border-radius: 18px; color: #fff; cursor: grab;
+  background: var(--overlay-bg); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 4px 10px rgba(0,0,0,0.28), 0 0 0 0.5px rgba(0,0,0,0.25);
+  transition: border-color 0.3s;
+}
+.prompter.paused { border-color: rgba(255, 200, 87, 0.22); }
+.prompter .pr-head { flex: none; height: 20px; display: flex; align-items: center; gap: 10px; font-size: 11px; color: rgba(255,255,255,0.55); }
+.prompter .pr-status { color: rgba(255,255,255,0.72); }
+.prompter .pr-status.warn { color: #ffc857; }
+.prompter .pr-btn { width: 24px; height: 20px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 6px; background: transparent; color: rgba(255,255,255,0.6); cursor: pointer; opacity: 0; transition: opacity 0.2s, background 0.15s, color 0.15s; }
+.prompter:hover .pr-btn, .prompter .pr-btn:focus-visible { opacity: 1; }
+.prompter .pr-btn:hover { background: rgba(255,255,255,0.11); color: #fff; }
+.prompter .pr-current {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+  font-size: var(--pr-font); line-height: 1.25; font-weight: 620; letter-spacing: -0.01em; white-space: pre-line; overflow: hidden; text-wrap: balance;
+  animation: pr-line 0.28s var(--ease-out);
+}
+.prompter .pr-current.pending { color: rgba(255,255,255,0.62); }
+.prompter .pr-current .pr-end { font-size: 0.6em; font-weight: 560; color: rgba(255,255,255,0.55); }
+.prompter .pr-next {
+  flex: none; height: calc(var(--pr-font) * 0.55 * 1.35); line-height: 1.35; font-size: calc(var(--pr-font) * 0.55);
+  text-align: center; color: rgba(255,255,255,0.42); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.prompter .pr-bar { position: absolute; left: 22px; right: 22px; bottom: 7px; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.prompter .pr-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 50%; }
+@keyframes pr-line { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* ── Script setup in the recorder ── */
+.script-input {
+  width: 100%; min-height: 96px; max-height: 220px; resize: vertical; padding: 8px 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font: 12.5px/1.5 var(--font);
+  user-select: text; -webkit-user-select: text;
+}
+.script-input:focus { outline: 2px solid var(--accent-ring); outline-offset: 0; }
+.script-summary { font-size: 12px; color: var(--text-2); }
+.script-summary.bad { color: var(--rec); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }

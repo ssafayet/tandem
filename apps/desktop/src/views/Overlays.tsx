@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Camera, CameraOff, Eraser, LayoutPanelLeft, Mic, MicOff, Pause, Pen, Play } from "lucide-react";
+import { AlertTriangle, Camera, CameraOff, Eraser, LayoutPanelLeft, Mic, MicOff, Pause, Pen, Play, ScrollText } from "lucide-react";
 import { api, events } from "../lib/api";
 import { liveActiveNanos, useApp } from "../lib/store";
 import { formatDuration, prettyShortcut } from "../lib/format";
@@ -219,6 +219,18 @@ export function Toolbar() {
             onClick={() => api.clearInk()}
           >
             <Eraser size={17} />
+          </Tb>
+        )}
+        {session.hasPrompter && (
+          <Tb
+            className={session.prompterVisible ? "on" : ""}
+            fx={`${session.prompterVisible}`}
+            title={session.prompterVisible ? "Hide the script" : "Show the script"}
+            aria-label={session.prompterVisible ? "Hide script" : "Show script"}
+            aria-pressed={session.prompterVisible}
+            onClick={() => api.setPrompterVisible(!session.prompterVisible)}
+          >
+            <ScrollText size={17} />
           </Tb>
         )}
         <div className="sep" />
