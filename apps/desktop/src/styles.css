@@ -221,32 +221,104 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16p
 
 /* ── Countdown & toolbar overlays ── */
 .countdown { height: 100%; display: flex; align-items: center; justify-content: center; }
-.countdown .ring { width: 180px; height: 180px; border-radius: 50%; background: var(--overlay-bg); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 20px 50px rgba(0,0,0,0.35); }
+/* Overlay windows are transparent rectangles: every shadow must fade out inside the window, or
+   macOS shows it cut off as a square. The countdown window (windows.rs) leaves 30px around the ring. */
+.countdown .ring { width: 180px; height: 180px; border-radius: 50%; background: var(--overlay-bg); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 8px 20px rgba(0,0,0,0.3), 0 0 0 0.5px rgba(0,0,0,0.25); }
 .countdown .n { font-size: 76px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; animation: tick 1s var(--ease) infinite; }
 .countdown .hint { font-size: 11px; opacity: 0.7; margin-top: 8px; }
 @keyframes tick { 0% { transform: scale(1.18); opacity: 0.4; } 25% { transform: scale(1); opacity: 1; } }
 
-.toolbar-wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px; overflow: hidden; }
+/* 14px gutter (TOOLBAR_GUTTER in windows.rs) so the shadows below fade out inside the window. */
+.toolbar-wrap { --tb-shadow: 0 4px 10px rgba(0,0,0,0.28), 0 0 0 0.5px rgba(0,0,0,0.25); height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px; overflow: hidden; }
 .toolbar-wrap > .toolbar { flex: none; }
 /* Layout panel above the recording toolbar: always dark glass, whatever the system theme. */
-.tb-panel { flex: none; width: 100%; padding: 10px; border-radius: 18px; background: var(--overlay-bg); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); color: #fff; border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 10px 30px rgba(0,0,0,0.35); display: flex; flex-direction: column; gap: 10px; animation: tb-panel-in 0.16s ease-out;
+.tb-panel { flex: none; width: 100%; max-width: 420px; padding: 10px; border-radius: 18px; background: var(--overlay-bg); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); color: #fff; border: 1px solid rgba(255,255,255,0.08); box-shadow: var(--tb-shadow); display: flex; flex-direction: column; gap: 10px; transform-origin: 50% 100%; animation: tb-panel-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   --surface: rgba(255,255,255,0.05); --surface-2: rgba(255,255,255,0.10); --border: rgba(255,255,255,0.10); --border-strong: rgba(255,255,255,0.16); --text: #fff; --text-2: rgba(255,255,255,0.72); --text-3: rgba(255,255,255,0.55); --accent-soft: rgba(124, 92, 255, 0.30); }
 .tb-panel .preview-frame { border-color: rgba(255,255,255,0.1); box-shadow: none; }
 .tb-panel .layouts { grid-template-columns: repeat(3, 1fr); }
 .tb-panel .hint { font-size: 11px; color: var(--text-3); text-align: center; }
-.toolbar .tb.on { background: rgba(255,255,255,0.16); }
-@keyframes tb-panel-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.toolbar { height: 52px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 14px; border-radius: 26px; background: var(--overlay-bg); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08); }
+@keyframes tb-panel-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* The pill. Decoration only: the toolbar window is excluded from capture. Motion stays quiet:
+   short ease-outs, no overshoot, nothing that moves on its own except the recording dot. */
+.toolbar {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative; isolation: isolate;
+  height: 52px; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 14px; border-radius: 26px;
+  background: var(--overlay-bg); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  color: #fff; box-shadow: var(--tb-shadow); border: 1px solid rgba(255,255,255,0.08);
+  transition: border-color 0.3s, box-shadow 0.3s;
+}
+/* Cursor spotlight: a faint glow inside, a slightly brighter rim near the pointer. */
+.toolbar::before, .toolbar::after { content: ""; position: absolute; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 0.4s; }
+.toolbar::before { inset: 0; z-index: -1; background: radial-gradient(120px circle at var(--mx, 50%) var(--my, 50%), rgba(150, 125, 255, 0.12), transparent 70%); }
+.toolbar::after { inset: -1px; padding: 1px; background: radial-gradient(90px circle at var(--mx, 50%) var(--my, 50%), rgba(200, 185, 255, 0.45), transparent 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.toolbar.lit::before, .toolbar.lit::after { opacity: 1; }
+.toolbar.paused { border-color: rgba(255, 200, 87, 0.22); }
+.toolbar.paused .roll { opacity: 0.6; transition: opacity 0.3s; }
+
+/* Entrance: the pill fades up. */
+.toolbar.entering { animation: tb-enter 0.35s var(--ease-out) both; }
+@keyframes tb-enter { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
+
+/* Status: recording dot / pause bars cross-fade, digits slide up a little as they change. */
 .toolbar .status { display: flex; align-items: center; gap: 8px; min-width: 84px; font: 600 14px var(--mono); font-variant-numeric: tabular-nums; padding-right: 6px; }
+.toolbar .status .mark { display: flex; animation: tb-swap 0.2s var(--ease-out); }
 .toolbar .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--rec); box-shadow: 0 0 0 4px rgba(239, 68, 88, 0.25); animation: pulse 1.6s ease-in-out infinite; }
 .toolbar .pause-mark { width: 10px; height: 10px; display: flex; gap: 2px; }
 .toolbar .pause-mark i { flex: 1; background: #ffc857; border-radius: 1px; }
-.toolbar .tb { width: 36px; height: 36px; border-radius: 18px; border: none; background: transparent; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: background 0.12s; }
-.toolbar .tb:hover { background: rgba(255,255,255,0.12); }
-.toolbar .tb.off { color: #ffb3bd; }
+.toolbar .roll { display: inline-flex; height: 18px; align-items: center; overflow: hidden; }
+.toolbar .roll .digit, .toolbar .roll .colon { display: inline-block; }
+.toolbar .roll .digit { animation: tb-digit 0.22s var(--ease-out); }
+@keyframes tb-digit { from { transform: translateY(35%); opacity: 0; } }
+
+/* Buttons: a soft highlight on hover, a slight dip when pressed, a faint ripple where clicked. */
+.toolbar .tb {
+  position: relative; flex: 0 1 auto; min-width: 0; width: 36px; height: 36px; border-radius: 18px; border: none; background: transparent; color: rgba(255,255,255,0.9);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.2s, scale 0.15s var(--ease-out);
+}
+.toolbar .tb:hover { background: rgba(255,255,255,0.11); color: #fff; }
+.toolbar .tb:active { scale: 0.94; }
+.toolbar .tb .ic { display: flex; }
+.toolbar .tb.off { color: #ffb3bd; background: rgba(239, 68, 88, 0.12); }
+.toolbar .tb.off:hover { background: rgba(239, 68, 88, 0.2); }
+.toolbar .tb.on { background: rgba(124, 92, 255, 0.36); box-shadow: inset 0 0 0 1px rgba(170, 150, 255, 0.35); }
+.toolbar .tb.on:hover { background: rgba(124, 92, 255, 0.46); }
+.toolbar .tb .ripples { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.toolbar .tb .ripple { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: rgba(255,255,255,0.22); animation: tb-ripple 0.45s ease-out forwards; }
+@keyframes tb-ripple { to { transform: scale(9); opacity: 0; } }
+
+/* Icon changes (click or shortcut): a short cross-fade with a hint of scale. */
+.toolbar .ic.a-swap { animation: tb-swap 0.2s var(--ease-out); }
+@keyframes tb-swap { from { opacity: 0; transform: scale(0.8); } }
+
+/* Buttons that come and go (warning, clear) fade in and fold away, so the pill resizes smoothly. */
+.toolbar .tb.warn, .toolbar .tb.clear { animation: tb-fold-in 0.25s var(--ease-out); }
+@keyframes tb-fold-in { from { width: 0; opacity: 0; } }
+.toolbar .tb.leaving { pointer-events: none; animation: tb-fold-out 0.25s var(--ease-out) forwards; }
+@keyframes tb-fold-out { to { width: 0; opacity: 0; } }
+
+/* Microphone: a faint ring that follows your voice; a calm red ring if you talk while muted. */
+.toolbar .mic { position: relative; display: flex; flex: 0 1 auto; width: 36px; min-width: 0; --lvl: 0; }
+.toolbar .mic .tb { width: 100%; }
+.toolbar .mic-ring { position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  box-shadow: inset 0 0 0 1.5px rgba(170, 150, 255, calc(var(--lvl) * 0.8)), 0 0 0 calc(var(--lvl) * 2.5px) rgba(150, 125, 255, calc(var(--lvl) * 0.25));
+  transition: box-shadow 0.12s linear, opacity 0.2s; }
+.toolbar .mic.muted .mic-ring { opacity: 0; }
+.toolbar .mic.talking-muted .mic-ring { opacity: 1; box-shadow: inset 0 0 0 1.5px rgba(239, 68, 88, 0.7); animation: tb-muted 1.4s ease-in-out infinite; }
+@keyframes tb-muted { 50% { box-shadow: inset 0 0 0 1.5px rgba(239, 68, 88, 0.25); } }
+
 .toolbar .sep { width: 1px; height: 22px; background: rgba(255,255,255,0.14); margin: 0 4px; }
-.toolbar .stop { height: 36px; padding: 0 14px 0 12px; border-radius: 18px; border: none; background: var(--rec); color: #fff; font-weight: 650; display: flex; align-items: center; gap: 7px; cursor: pointer; margin-left: 4px; }
+
+/* Stop: brightens on hover, dips when pressed. */
+.toolbar .stop { position: relative; height: 36px; padding: 0 14px 0 12px; border-radius: 18px; border: none; background: var(--rec); color: #fff; font-weight: 650; display: flex; align-items: center; gap: 7px; cursor: pointer; margin-left: 4px;
+  transition: box-shadow 0.2s, background 0.15s, scale 0.15s var(--ease-out); }
+.toolbar .stop:hover { background: #f2536a; box-shadow: 0 2px 10px rgba(239, 68, 88, 0.35); }
+.toolbar .stop:active { scale: 0.96; }
 .toolbar .stop i { width: 10px; height: 10px; border-radius: 2px; background: #fff; }
+.toolbar.stopping { opacity: 0.7; transition: opacity 0.2s; }
 .toolbar .drag { width: 10px; align-self: stretch; cursor: grab; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(239, 68, 88, 0.0); } }
 
