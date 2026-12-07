@@ -3,6 +3,7 @@
 
 pub mod layout;
 pub mod project;
+pub mod prompter;
 pub mod session;
 
 pub use tandem_protocol as protocol;

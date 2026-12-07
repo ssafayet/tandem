@@ -28,6 +28,48 @@ pub fn show_main(app: &AppHandle, review: Option<&Path>) {
     });
 }
 
+/// Full screen suits review and the library, not the compact recorder panel. Turning it off
+/// also leaves full screen if the window is in it, and reports whether it was.
+pub fn set_main_fullscreen_allowed(app: &AppHandle, allowed: bool) -> bool {
+    let Some(w) = app.get_webview_window("main") else { return false };
+    let was_fullscreen = !allowed && w.is_fullscreen().unwrap_or(false);
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = app2.get_webview_window("main") else { return };
+        if was_fullscreen {
+            let _ = w.set_fullscreen(false);
+        }
+        let _ = w.set_maximizable(allowed);
+        fullscreen_capable(&w, allowed);
+    });
+    was_fullscreen
+}
+
+/// The green button is only part of it: the menu and Ctrl-Cmd-F enter full screen too unless
+/// the window itself says it cannot.
+#[cfg(target_os = "macos")]
+fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    const FULL_SCREEN_NONE: usize = 1 << 9;
+    if let Ok(ptr) = w.ns_window() {
+        // SAFETY: `ns_window` is the live NSWindow of this webview window and we are on the
+        // main thread (the caller runs inside `run_on_main_thread`).
+        unsafe {
+            let window = &*(ptr as *mut objc2::runtime::AnyObject);
+            let behavior: usize = objc2::msg_send![window, collectionBehavior];
+            let behavior = if allowed {
+                (behavior & !FULL_SCREEN_NONE) | FULL_SCREEN_PRIMARY
+            } else {
+                (behavior & !FULL_SCREEN_PRIMARY) | FULL_SCREEN_NONE
+            };
+            let _: () = objc2::msg_send![window, setCollectionBehavior: behavior];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fullscreen_capable(_w: &WebviewWindow, _allowed: bool) {}
+
 pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -76,8 +118,8 @@ pub fn close_countdown(app: &AppHandle) {
 /// shadow has to fade out inside the window: one clipped at the window edge shows as a square.
 const TOOLBAR_GUTTER: f64 = 14.0;
 /// Wide enough for every control at once (warning, pause, mic, camera, layout, draw, clear,
-/// stop) plus the gutter on both sides; the pill is centred in it.
-const TOOLBAR_W: f64 = 540.0;
+/// script, stop) plus the gutter on both sides; the pill is centred in it.
+const TOOLBAR_W: f64 = 580.0;
 
 /// Keep the toolbar above the ink overlay, which comes to the front of the ordinary
 /// always-on-top level whenever drawing starts. macOS only; elsewhere topmost windows keep
@@ -249,6 +291,77 @@ pub fn ink_origin(app: &AppHandle) -> Option<(f64, f64)> {
 
 pub fn close_ink(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("ink") {
+        let _ = w.close();
+    }
+}
+
+/// Transparent margin around the prompter card, matching `.prompter-wrap`'s padding, so its
+/// shadow fades out inside the window.
+const PROMPTER_GUTTER: f64 = 12.0;
+const PROMPTER_MAX_W: f64 = 760.0;
+/// Below the menu bar, notch included, on every Mac display.
+const PROMPTER_TOP: f64 = 40.0;
+
+/// The prompter's height for a font size: up to three lines of the current cue, one line of
+/// the next, the header and the padding. Must agree with `.prompter` in styles.css.
+fn prompter_height(font: f64) -> f64 {
+    let current = 3.0 * (font * 1.25).ceil();
+    let next = (font * 0.55 * 1.35).ceil();
+    (current + next + 20.0 + 10.0 + 2.0 * 14.0 + 2.0 * PROMPTER_GUTTER + 6.0).ceil()
+}
+
+/// The teleprompter: top-centre of `display` (desktop points), or of the main screen. Like
+/// every Tandem window it is excluded from capture, so the script never reaches the video.
+/// It does not take focus, so whatever you are presenting keeps the keyboard.
+pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>, font: f64) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if app2.get_webview_window("prompter").is_some() {
+            return;
+        }
+        let built = WebviewWindowBuilder::new(&app2, "prompter", WebviewUrl::App("index.html#/prompter".into()))
+            .title("Tandem script")
+            .inner_size(PROMPTER_MAX_W, prompter_height(font))
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build();
+        let win = match built {
+            Ok(w) => w,
+            Err(e) => return eprintln!("[tandem] cannot open the prompter: {e}"),
+        };
+        let area = display.or_else(|| {
+            let m = win.primary_monitor().ok()??;
+            let scale = m.scale_factor();
+            let (p, sz) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
+            Some(crate::session::PointRect { x: p.x, y: p.y, w: sz.width, h: sz.height })
+        });
+        if let Some(d) = area {
+            let w = PROMPTER_MAX_W.min(d.w - 80.0).max(320.0);
+            let _ = win.set_size(tauri::LogicalSize::new(w, prompter_height(font)));
+            let _ = win.set_position(tauri::LogicalPosition::new(d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER));
+        }
+        let _ = win.show();
+    });
+}
+
+pub fn set_prompter_visible(app: &AppHandle, visible: bool) {
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app2.get_webview_window("prompter") {
+            let _ = if visible { w.show() } else { w.hide() };
+        }
+    });
+}
+
+pub fn close_prompter(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("prompter") {
         let _ = w.close();
     }
 }

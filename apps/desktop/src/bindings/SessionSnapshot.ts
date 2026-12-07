@@ -19,4 +19,12 @@ drawing: boolean,
 /**
  * Locked drawings are on screen and can be cleared.
  */
-canClear: boolean, warning: string | null, error: AppError | null, };
+canClear: boolean, 
+/**
+ * This session has a script to prompt from (see `prompter_script`).
+ */
+hasPrompter: boolean, prompterVisible: boolean, 
+/**
+ * Added to recorded time to get the script's time: moved by next/previous line.
+ */
+prompterOffsetNanos: number, warning: string | null, error: AppError | null, };

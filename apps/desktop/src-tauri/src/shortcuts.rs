@@ -18,6 +18,8 @@ enum Action {
     Mute,
     Camera,
     Draw,
+    PrompterNext,
+    PrompterPrevious,
 }
 
 #[derive(Default)]
@@ -47,6 +49,8 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     Action::Mute => session::toggle_mute(&state).await,
                     Action::Camera => session::toggle_camera(&state).await,
                     Action::Draw => session::toggle_drawing(&state).await,
+                    Action::PrompterNext => session::prompter_step(&state, 1).await,
+                    Action::PrompterPrevious => session::prompter_step(&state, -1).await,
                 };
             });
         })
@@ -54,7 +58,9 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// (Re)register all shortcuts. Returns the accelerators that could not be registered.
-pub fn apply(app: &AppHandle, s: &Shortcuts) -> Vec<String> {
+/// The prompter's keys are taken only while the prompter is on, so they are not held from
+/// other apps by people who never use it.
+pub fn apply(app: &AppHandle, s: &Shortcuts, prompter: bool) -> Vec<String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let registered = app.state::<Registered>();
@@ -67,7 +73,12 @@ pub fn apply(app: &AppHandle, s: &Shortcuts) -> Vec<String> {
         (&s.mute, Action::Mute),
         (&s.camera, Action::Camera),
         (&s.draw, Action::Draw),
+        (&s.prompter_next, Action::PrompterNext),
+        (&s.prompter_previous, Action::PrompterPrevious),
     ] {
+        if !prompter && matches!(action, Action::PrompterNext | Action::PrompterPrevious) {
+            continue;
+        }
         if accel.trim().is_empty() {
             continue;
         }
