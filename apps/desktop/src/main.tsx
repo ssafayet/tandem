@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { AlertTriangle, ChevronLeft, Film, Settings as Gear } from "lucide-react";
 import mark from "./assets/mark.svg";
@@ -20,10 +21,16 @@ type Route = { name: "onboarding" } | { name: "recorder" } | { name: "library" }
 const COMPACT = { w: 440, h: 820 };
 const WIDE = { w: 1120, h: 760 };
 
-function resizeFor(route: Route) {
-  const size = route.name === "review" || route.name === "library" ? WIDE : COMPACT;
-  const win = getCurrentWindow();
-  void win.setSize(new LogicalSize(size.w, size.h));
+/** Time for macOS to finish leaving full screen before the window can be resized. */
+const LEAVE_FULLSCREEN_MS = 700;
+
+async function resizeFor(route: Route) {
+  const wide = route.name === "review" || route.name === "library";
+  const size = wide ? WIDE : COMPACT;
+  // Full screen only for the wide views; the recorder is a compact panel.
+  const leftFullscreen = await invoke<boolean>("set_main_fullscreen_allowed", { allowed: wide }).catch(() => false);
+  if (leftFullscreen) await new Promise((r) => setTimeout(r, LEAVE_FULLSCREEN_MS));
+  await getCurrentWindow().setSize(new LogicalSize(size.w, size.h));
 }
 
 function MainApp() {
@@ -53,7 +60,7 @@ function MainApp() {
   }, [route, settings, permissions, bootError]);
 
   useEffect(() => {
-    if (route) resizeFor(route);
+    if (route) void resizeFor(route).catch(() => {});
     if (route?.name !== "recorder") void api.setCameraPreview(false).catch(() => {});
   }, [route?.name]);
 

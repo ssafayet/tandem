@@ -76,6 +76,7 @@ pub fn run() {
             commands::camera_snapshot,
             commands::layout_preview,
             commands::set_toolbar_panel,
+            commands::set_main_fullscreen_allowed,
             commands::set_drawing,
             commands::add_ink_stroke,
             commands::clear_ink,

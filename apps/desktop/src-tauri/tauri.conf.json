@@ -21,6 +21,7 @@
         "minWidth": 380,
         "minHeight": 560,
         "resizable": true,
+        "maximizable": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "center": true

@@ -28,6 +28,48 @@ pub fn show_main(app: &AppHandle, review: Option<&Path>) {
     });
 }
 
+/// Full screen suits review and the library, not the compact recorder panel. Turning it off
+/// also leaves full screen if the window is in it, and reports whether it was.
+pub fn set_main_fullscreen_allowed(app: &AppHandle, allowed: bool) -> bool {
+    let Some(w) = app.get_webview_window("main") else { return false };
+    let was_fullscreen = !allowed && w.is_fullscreen().unwrap_or(false);
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = app2.get_webview_window("main") else { return };
+        if was_fullscreen {
+            let _ = w.set_fullscreen(false);
+        }
+        let _ = w.set_maximizable(allowed);
+        fullscreen_capable(&w, allowed);
+    });
+    was_fullscreen
+}
+
+/// The green button is only part of it: the menu and Ctrl-Cmd-F enter full screen too unless
+/// the window itself says it cannot.
+#[cfg(target_os = "macos")]
+fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    const FULL_SCREEN_NONE: usize = 1 << 9;
+    if let Ok(ptr) = w.ns_window() {
+        // SAFETY: `ns_window` is the live NSWindow of this webview window and we are on the
+        // main thread (the caller runs inside `run_on_main_thread`).
+        unsafe {
+            let window = &*(ptr as *mut objc2::runtime::AnyObject);
+            let behavior: usize = objc2::msg_send![window, collectionBehavior];
+            let behavior = if allowed {
+                (behavior & !FULL_SCREEN_NONE) | FULL_SCREEN_PRIMARY
+            } else {
+                (behavior & !FULL_SCREEN_PRIMARY) | FULL_SCREEN_NONE
+            };
+            let _: () = objc2::msg_send![window, setCollectionBehavior: behavior];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fullscreen_capable(_w: &WebviewWindow, _allowed: bool) {}
+
 pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();

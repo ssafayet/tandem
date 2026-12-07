@@ -215,6 +215,13 @@ pub async fn set_prompter_visible(state: S<'_>, visible: bool) -> AppResult<()> 
     session::set_prompter_visible(state.inner(), visible).await
 }
 
+/// Allow full screen for the main window's wide views only. Returns true if this left full
+/// screen, so the caller can wait for that before resizing.
+#[tauri::command]
+pub fn set_main_fullscreen_allowed(app: tauri::AppHandle, allowed: bool) -> bool {
+    windows::set_main_fullscreen_allowed(&app, allowed)
+}
+
 /// The recording toolbar's layout panel opened (with its height) or closed (0).
 #[tauri::command]
 pub fn set_toolbar_panel(app: tauri::AppHandle, height: f64) {
