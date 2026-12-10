@@ -480,7 +480,7 @@ pub async fn cancel_countdown(state: &Arc<AppState>) -> AppResult<()> {
     }
     let _ = std::fs::remove_dir_all(dir);
     windows::close_countdown(&state.app);
-    windows::close_prompter(&state.app);
+    close_prompter(state);
     windows::show_main(&state.app, None);
     emit(state).await;
     Ok(())
@@ -724,7 +724,7 @@ pub async fn stop(state: &Arc<AppState>) -> AppResult<PathBuf> {
     emit(state).await;
     windows::close_toolbar(&state.app);
     windows::close_ink(&state.app);
-    windows::close_prompter(&state.app);
+    close_prompter(state);
     let result: AppResult<StopResult> = match state.helper().await {
         Ok(h) => h.call(Request::StopSession { session_id }).await,
         Err(e) => Err(e),
@@ -816,7 +816,7 @@ pub async fn abort(state: &Arc<AppState>, error: Option<AppError>) -> AppResult<
         }
         windows::close_toolbar(&state.app);
         windows::close_ink(&state.app);
-        windows::close_prompter(&state.app);
+        close_prompter(state);
         let dir = finalize(state, None).await.ok();
         let mut s = state.session.lock().await;
         s.phase = SessionPhase::Failed;
@@ -848,7 +848,17 @@ fn show_prompter(state: &AppState, settings: &Settings) {
         let d = state.displays.lock().unwrap().iter().find(|d| d.is_main).cloned()?;
         Some(PointRect { x: d.x as f64, y: d.y as f64, w: d.width as f64, h: d.height as f64 })
     });
-    windows::show_prompter(&state.app, display, settings.prompter.font_size() as f64);
+    windows::show_prompter(&state.app, display, settings.prompter.frame, settings.prompter.font_size() as f64);
+}
+
+/// Close the prompter, remembering where it was left for the next recording.
+fn close_prompter(state: &AppState) {
+    if let Some(frame) = windows::prompter_frame(&state.app) {
+        if state.settings().prompter.frame != Some(frame) {
+            state.update_settings(|s| s.prompter.frame = Some(frame));
+        }
+    }
+    windows::close_prompter(&state.app);
 }
 
 /// The session's script, for the prompter window.

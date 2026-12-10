@@ -86,6 +86,7 @@ pub fn run() {
             commands::prompter_script,
             commands::prompter_step,
             commands::set_prompter_visible,
+            commands::set_prompter_frame,
             commands::session_snapshot,
             commands::start_recording,
             commands::cancel_countdown,

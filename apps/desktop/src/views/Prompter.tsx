@@ -1,13 +1,97 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronUp, EyeOff } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "../lib/api";
 import { liveActiveNanos, useApp } from "../lib/store";
-import { prompterView } from "../lib/prompter";
+import { prompterMinSize, prompterView } from "../lib/prompter";
 import { prettyShortcut } from "../lib/format";
 import type { Script } from "../bindings/Script";
 
 /** Smallest the current line shrinks to, as a fraction of the chosen size, to fit its box. */
 const MIN_FIT = 0.6;
+
+type Edge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+const EDGES: Edge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+type Frame = { x: number; y: number; w: number; h: number };
+
+/**
+ * Handles on the prompter's edges and corners. The system cannot resize a borderless window
+ * on macOS, so each drag moves and resizes the window itself, measured in screen points so
+ * the window moving under the pointer does not feed back into the drag.
+ */
+function ResizeHandles({ font }: { font: number }) {
+  const drag = useRef<{ edge: Edge; sx: number; sy: number; start: Frame | null; last: Frame | null; raf: number } | null>(null);
+
+  const apply = () => {
+    const d = drag.current;
+    if (!d) return;
+    d.raf = 0;
+    if (d.last) void api.setPrompterFrame(d.last.x, d.last.y, d.last.w, d.last.h).catch(() => {});
+  };
+
+  const onDown = (e: ReactPointerEvent<HTMLDivElement>, edge: Edge) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const d = { edge, sx: e.screenX, sy: e.screenY, start: null as Frame | null, last: null as Frame | null, raf: 0 };
+    drag.current = d;
+    const win = getCurrentWindow();
+    void Promise.all([win.scaleFactor(), win.outerPosition(), win.innerSize()]).then(([scale, pos, size]) => {
+      const p = pos.toLogical(scale);
+      const sz = size.toLogical(scale);
+      d.start = { x: p.x, y: p.y, w: sz.width, h: sz.height };
+    });
+  };
+
+  const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d?.start) return;
+    const min = prompterMinSize(font);
+    const { start: s, edge } = d;
+    const dx = e.screenX - d.sx;
+    const dy = e.screenY - d.sy;
+    const f = { ...s };
+    if (edge.includes("e")) f.w = Math.max(min.w, s.w + dx);
+    if (edge.includes("w")) {
+      f.w = Math.max(min.w, s.w - dx);
+      f.x = s.x + s.w - f.w;
+    }
+    if (edge.includes("s")) f.h = Math.max(min.h, s.h + dy);
+    if (edge.includes("n")) {
+      f.h = Math.max(min.h, s.h - dy);
+      f.y = s.y + s.h - f.h;
+    }
+    d.last = f;
+    if (!d.raf) d.raf = requestAnimationFrame(apply);
+  };
+
+  const onUp = () => {
+    const d = drag.current;
+    if (d?.raf) {
+      cancelAnimationFrame(d.raf);
+      apply();
+    }
+    drag.current = null;
+  };
+
+  return (
+    <>
+      {EDGES.map((edge) => (
+        <div
+          key={edge}
+          className={`pr-resize ${edge}`}
+          aria-hidden
+          onPointerDown={(e) => onDown(e, edge)}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          onLostPointerCapture={onUp}
+        />
+      ))}
+    </>
+  );
+}
 
 function seconds(nanos: number): string {
   return `${Math.max(0, Math.ceil(nanos / 1e9))} s`;
@@ -126,7 +210,7 @@ export function Prompter() {
           className={`pr-current ${view.kind === "line" ? "" : "pending"}`}
           data-tauri-drag-region
         >
-          <span ref={textRef} className={view.kind === "done" ? "pr-end" : undefined}>
+          <span ref={textRef} className={view.kind === "done" ? "pr-end" : undefined} data-tauri-drag-region>
             {view.kind === "done" ? "That's the whole script." : line?.text}
           </span>
         </div>
@@ -134,7 +218,9 @@ export function Prompter() {
         <div className="pr-bar" aria-hidden>
           <i style={{ transform: `scaleX(${view.kind === "line" ? Math.min(1, view.progress) : 0})` }} />
         </div>
+        <span className="pr-grip" aria-hidden />
       </div>
+      <ResizeHandles font={font} />
     </div>
   );
 }

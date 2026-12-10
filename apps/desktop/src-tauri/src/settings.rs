@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use tandem_core::layout::Composition;
 use tandem_core::project::{read_json_with_backup, write_json_atomic};
 use tandem_protocol::ScreenSource;
+
+use crate::session::PointRect;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -73,6 +75,10 @@ pub struct PrompterSettings {
     pub wpm: u32,
     /// Size of the current line, in points.
     pub font_size: u32,
+    /// Where you last left the prompter window, in desktop points, gutter included. `None`
+    /// opens it top-centre of the recorded display. Owned by the app: `update_settings` keeps
+    /// the stored value rather than whatever the UI sends.
+    pub frame: Option<PointRect>,
 }
 
 impl Default for PrompterSettings {
@@ -83,6 +89,7 @@ impl Default for PrompterSettings {
             file_name: None,
             wpm: tandem_core::prompter::DEFAULT_WPM,
             font_size: 30,
+            frame: None,
         }
     }
 }

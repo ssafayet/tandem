@@ -354,10 +354,10 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16p
 .rec-card .meta { padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; color: var(--text-2); padding: 40px; }
 
-/* ── Teleprompter ── Only you see it: the window is excluded from capture. Sizes must agree
-   with prompter_height() in windows.rs: 12px gutter, 14px padding, 20px header, two 5px gaps,
+/* ── Teleprompter ── Only you see it: the window is excluded from capture. Drag it by the card,
+   resize it from the handles on its edges. Sizes must agree with prompter_height() in windows.rs: 12px gutter, 14px padding, 20px header, two 5px gaps,
    three lines of the current cue and one of the next. Always dark glass, whatever the theme. */
-.prompter-wrap { height: 100%; padding: 12px; overflow: hidden; }
+.prompter-wrap { position: relative; height: 100%; padding: 12px; overflow: hidden; }
 .prompter {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   position: relative; height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 5px;
@@ -386,6 +386,26 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 16p
 }
 .prompter .pr-bar { position: absolute; left: 22px; right: 22px; bottom: 7px; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .prompter .pr-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 50%; }
+/* Resize handles straddle the card's edge: half in the transparent gutter (painted just enough
+   to take the click), half on the card. Corners sit above edges. */
+.prompter-wrap .pr-resize { position: absolute; z-index: 2; background: rgba(0,0,0,0.01); }
+.prompter-wrap .pr-resize.n, .prompter-wrap .pr-resize.s { left: 26px; right: 26px; height: 12px; cursor: ns-resize; }
+.prompter-wrap .pr-resize.e, .prompter-wrap .pr-resize.w { top: 26px; bottom: 26px; width: 12px; cursor: ew-resize; }
+.prompter-wrap .pr-resize.n { top: 4px; }
+.prompter-wrap .pr-resize.s { bottom: 4px; }
+.prompter-wrap .pr-resize.e { right: 4px; }
+.prompter-wrap .pr-resize.w { left: 4px; }
+.prompter-wrap .pr-resize.ne, .prompter-wrap .pr-resize.nw, .prompter-wrap .pr-resize.se, .prompter-wrap .pr-resize.sw { z-index: 3; width: 22px; height: 22px; }
+.prompter-wrap .pr-resize.ne { top: 4px; right: 4px; cursor: nesw-resize; }
+.prompter-wrap .pr-resize.sw { bottom: 4px; left: 4px; cursor: nesw-resize; }
+.prompter-wrap .pr-resize.nw { top: 4px; left: 4px; cursor: nwse-resize; }
+.prompter-wrap .pr-resize.se { bottom: 4px; right: 4px; cursor: nwse-resize; }
+/* A grip in the bottom-right corner, shown on hover, so resizing can be found. */
+.prompter .pr-grip {
+  position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; pointer-events: none; opacity: 0; transition: opacity 0.2s;
+  background: linear-gradient(135deg, transparent 0 45%, rgba(255,255,255,0.45) 45% 55%, transparent 55% 70%, rgba(255,255,255,0.45) 70% 80%, transparent 80%);
+}
+.prompter-wrap:hover .pr-grip { opacity: 1; }
 @keyframes pr-line { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* ── Script setup in the recorder ── */
