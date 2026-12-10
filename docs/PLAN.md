@@ -43,6 +43,11 @@ where we deviate and the decisions taken.
    dragged and resized anywhere; it reopens where it was left, or top-centre of the recorded
    display if that spot is no longer on a screen. macOS cannot resize a borderless window, so
    its edges are handles that set the window's frame themselves.
+9. **The command line drives the app; it does not capture.** `tandem` (crates/tandem-control)
+   talks to the running app over a token-protected loopback socket, and the app records through
+   the same session controller as the UI. Capture permissions belong to the app, so a CLI that
+   captured by itself would need its own grant in every terminal and agent. Options given to
+   `record start` apply to that recording only and are never saved. See `CLI.md`.
 
 ## Milestones
 

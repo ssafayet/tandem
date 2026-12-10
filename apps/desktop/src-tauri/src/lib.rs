@@ -1,6 +1,7 @@
 //! Tandem desktop shell. Platform-neutral: all capture work goes through the helper.
 
 mod commands;
+mod control;
 mod error;
 mod helper;
 mod library;
@@ -48,6 +49,11 @@ pub fn run() {
             let scope = app.asset_protocol_scope();
             let _ = scope.allow_directory(state.settings().recordings_dir(), true);
             let _ = scope.allow_directory(&state.cache_dir, true);
+
+            // The `tandem` command line reaches the app through this (see control.rs).
+            if let Err(e) = control::start(state.clone()) {
+                eprintln!("[tandem] control server failed to start: {e}");
+            }
 
             tray::build(app.handle())?;
             spawn_event_loop(state.clone());
@@ -133,6 +139,7 @@ pub fn run() {
         }
         RunEvent::Exit => {
             eprintln!("[tandem] exiting");
+            control::stop();
             app.state::<Arc<AppState>>().exit_now();
         }
         #[cfg(target_os = "macos")]

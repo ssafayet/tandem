@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the platform capture helper and place it where Tauri expects a sidecar binary.
+# Build the platform capture helper and the `tandem` command line, and place them where Tauri
+# expects sidecar binaries.
 # Usage: scripts/build-helper.sh [debug|release]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,3 +31,11 @@ case "$(uname -s)" in
     ;;
 esac
 echo "helper → $out/tandem-capture-$triple"
+
+# The command line ships inside the app as `tandem-cli` (not `tandem`: on a case-insensitive
+# disk that would collide with the app's own `Tandem` executable). Tauri signs it when bundling.
+cargo_profile=$([ "$config" = release ] && echo --release || true)
+cargo build --manifest-path "$root/Cargo.toml" -p tandem-control --bin tandem $cargo_profile
+ext=""; case "$triple" in *windows*) ext=".exe";; esac
+cp "$root/target/$config/tandem$ext" "$out/tandem-cli-$triple$ext"
+echo "cli    → $out/tandem-cli-$triple$ext"

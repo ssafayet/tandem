@@ -9,6 +9,8 @@
 - **Local and private.** No account, no uploads, no watermark, no time limit, works offline.
 - **Safe by design.** Recordings are written in 5-second checkpoints; a crash loses seconds, not the take.
 - **Tiny.** Native capture (no bundled FFmpeg) and a Tauri shell.
+- **Scriptable.** `tandem record start` / `stop` / `export` drive the app from a terminal, a
+  script or an AI agent, with JSON output. See [docs/CLI.md](docs/CLI.md).
 
 Status: early development, macOS 14+ on Apple Silicon first. Windows and Linux will follow behind
 the same helper contract — see [docs/PORTING.md](docs/PORTING.md).
@@ -19,7 +21,7 @@ Requirements: Xcode command-line tools (Swift 5.10+), Rust 1.80+, Node 22+, pnpm
 
 ```sh
 pnpm install
-scripts/build-helper.sh release     # builds + signs the Swift capture helper
+scripts/build-helper.sh release     # builds + signs the Swift capture helper, builds the CLI
 pnpm build                          # builds Tandem.app (apps/desktop/src-tauri/target/…)
 ```
 
@@ -39,6 +41,7 @@ Code Signing), or set `TANDEM_SIGN_IDENTITY` to your own identity.
 | `crates/tandem-core` | Layout rules, session state machine, project format, recovery (platform-neutral) |
 | `crates/tandem-protocol` | Contract between the app and a platform capture helper |
 | `crates/tandem-conformance` | Test driver every capture helper must pass |
+| `crates/tandem-control` | The `tandem` command line and its contract with the running app |
 | `native/macos/TandemCapture` | macOS helper: ScreenCaptureKit + AVFoundation |
 | `docs/` | Plan, protocol, porting guide |
 

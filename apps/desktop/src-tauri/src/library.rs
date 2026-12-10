@@ -140,7 +140,7 @@ pub fn recover(dir: &Path) -> AppResult<Manifest> {
     Ok(Project::open(dir)?.recover(crate::session::SEGMENT_SECONDS)?)
 }
 
-fn safe_file_name(title: &str) -> String {
+pub(crate) fn safe_file_name(title: &str) -> String {
     let cleaned: String = title
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
@@ -149,7 +149,7 @@ fn safe_file_name(title: &str) -> String {
     if trimmed.is_empty() { "Tandem recording".into() } else { trimmed.into() }
 }
 
-fn unique_path(dir: &Path, stem: &str) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, stem: &str) -> PathBuf {
     let mut p = dir.join(format!("{stem}.mp4"));
     let mut n = 2;
     while p.exists() {
@@ -223,7 +223,7 @@ pub struct ExportUpdate {
 pub fn on_export_progress(state: &AppState, job_id: String, fraction: f64) {
     let dir = state.exports.lock().unwrap().get(&job_id).map(|j| j.project_dir.to_string_lossy().into_owned());
     if let Some(project_dir) = dir {
-        let _ = state.app.emit("export", ExportUpdate { job_id, project_dir, fraction, done: false, path: None, error: None });
+        publish(state, ExportUpdate { job_id, project_dir, fraction, done: false, path: None, error: None });
     }
 }
 
@@ -263,7 +263,12 @@ pub fn on_export_finished(state: &AppState, job_id: String, error: Option<tandem
     if update.error.is_some() {
         let _ = std::fs::remove_file(&job.temp_path);
     }
-    let _ = state.app.emit("export", update);
+    publish(state, update);
+}
+
+fn publish(state: &AppState, update: ExportUpdate) {
+    let _ = state.app.emit("export", &update);
+    let _ = state.export_updates.send(update);
 }
 
 pub fn trash(dir: &Path) -> AppResult<()> {

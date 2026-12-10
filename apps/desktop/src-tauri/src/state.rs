@@ -32,6 +32,10 @@ pub struct AppState {
     helper: AsyncMutex<Option<Arc<HelperClient>>>,
     pub signals: broadcast::Sender<HelperSignal>,
     pub session: AsyncMutex<SessionController>,
+    /// Every session snapshot the UI is sent, for callers that wait on a phase (control.rs).
+    pub session_updates: broadcast::Sender<crate::session::SessionSnapshot>,
+    /// Every export progress and result the UI is sent, likewise.
+    pub export_updates: broadcast::Sender<crate::library::ExportUpdate>,
     pub exports: Mutex<HashMap<String, ExportJob>>,
     pub displays: Mutex<Vec<Display>>,
     pub windows: Mutex<Vec<tandem_protocol::Window>>,
@@ -51,6 +55,8 @@ impl AppState {
         let settings_path = config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
         let (signals, _) = broadcast::channel(1024);
+        let (session_updates, _) = broadcast::channel(64);
+        let (export_updates, _) = broadcast::channel(256);
         Arc::new(AppState {
             app,
             settings: Mutex::new(settings),
@@ -59,6 +65,8 @@ impl AppState {
             helper: AsyncMutex::new(None),
             signals,
             session: AsyncMutex::new(SessionController::default()),
+            session_updates,
+            export_updates,
             exports: Mutex::new(HashMap::new()),
             displays: Mutex::new(Vec::new()),
             windows: Mutex::new(Vec::new()),
