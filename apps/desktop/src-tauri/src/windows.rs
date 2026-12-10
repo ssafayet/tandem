@@ -305,15 +305,41 @@ const PROMPTER_TOP: f64 = 40.0;
 /// The prompter's height for a font size: up to three lines of the current cue, one line of
 /// the next, the header and the padding. Must agree with `.prompter` in styles.css.
 fn prompter_height(font: f64) -> f64 {
-    let current = 3.0 * (font * 1.25).ceil();
+    prompter_height_lines(font, 3.0)
+}
+
+fn prompter_height_lines(font: f64, lines: f64) -> f64 {
+    let current = lines * (font * 1.25).ceil();
     let next = (font * 0.55 * 1.35).ceil();
     (current + next + 20.0 + 10.0 + 2.0 * 14.0 + 2.0 * PROMPTER_GUTTER + 6.0).ceil()
 }
 
-/// The teleprompter: top-centre of `display` (desktop points), or of the main screen. Like
-/// every Tandem window it is excluded from capture, so the script never reaches the video.
-/// It does not take focus, so whatever you are presenting keeps the keyboard.
-pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>, font: f64) {
+/// The smallest the prompter can be resized to: one line of the current cue, and room for the
+/// header's count, status and buttons.
+const PROMPTER_MIN_W: f64 = 320.0;
+fn prompter_min_h(font: f64) -> f64 {
+    prompter_height_lines(font, 1.0)
+}
+
+/// Whether enough of the prompter's header is on some display to grab it again.
+fn reachable(win: &WebviewWindow, f: &crate::session::PointRect) -> bool {
+    let Ok(monitors) = win.available_monitors() else { return false };
+    // The header strip: below the gutter, about the card's first 34 points.
+    let (hx, hy, hw, hh) = (f.x + PROMPTER_GUTTER, f.y + PROMPTER_GUTTER, f.w - 2.0 * PROMPTER_GUTTER, 34.0);
+    monitors.iter().any(|m| {
+        let scale = m.scale_factor();
+        let (p, sz) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
+        let ix = (hx + hw).min(p.x + sz.width) - hx.max(p.x);
+        let iy = (hy + hh).min(p.y + sz.height) - hy.max(p.y);
+        ix >= 80.0 && iy >= 20.0
+    })
+}
+
+/// The teleprompter: where you last left it, or top-centre of `display` (desktop points), or
+/// of the main screen. Like every Tandem window it is excluded from capture, so the script
+/// never reaches the video. It does not take focus, so whatever you are presenting keeps the
+/// keyboard. Drag it by any part of the card that is not a button; resize it from its edges.
+pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>, saved: Option<crate::session::PointRect>, font: f64) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         if app2.get_webview_window("prompter").is_some() {
@@ -330,25 +356,62 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
             .visible_on_all_workspaces(true)
             .skip_taskbar(true)
             .focused(false)
+            // The first click drags or resizes even while another app is in front, instead of
+            // only bringing Tandem forward.
+            .accept_first_mouse(true)
             .visible(false)
             .build();
         let win = match built {
             Ok(w) => w,
             Err(e) => return eprintln!("[tandem] cannot open the prompter: {e}"),
         };
-        let area = display.or_else(|| {
-            let m = win.primary_monitor().ok()??;
-            let scale = m.scale_factor();
-            let (p, sz) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
-            Some(crate::session::PointRect { x: p.x, y: p.y, w: sz.width, h: sz.height })
-        });
-        if let Some(d) = area {
-            let w = PROMPTER_MAX_W.min(d.w - 80.0).max(320.0);
-            let _ = win.set_size(tauri::LogicalSize::new(w, prompter_height(font)));
-            let _ = win.set_position(tauri::LogicalPosition::new(d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER));
+        let saved = saved
+            .map(|f| crate::session::PointRect { w: f.w.max(PROMPTER_MIN_W), h: f.h.max(prompter_min_h(font)), ..f })
+            .filter(|f| reachable(&win, f));
+        if let Some(f) = saved {
+            let _ = win.set_size(tauri::LogicalSize::new(f.w, f.h));
+            let _ = win.set_position(tauri::LogicalPosition::new(f.x, f.y));
+        } else {
+            let area = display.or_else(|| {
+                let m = win.primary_monitor().ok()??;
+                let scale = m.scale_factor();
+                let (p, sz) = (m.position().to_logical::<f64>(scale), m.size().to_logical::<f64>(scale));
+                Some(crate::session::PointRect { x: p.x, y: p.y, w: sz.width, h: sz.height })
+            });
+            if let Some(d) = area {
+                let w = PROMPTER_MAX_W.min(d.w - 80.0).max(PROMPTER_MIN_W);
+                let _ = win.set_size(tauri::LogicalSize::new(w, prompter_height(font)));
+                let _ = win.set_position(tauri::LogicalPosition::new(d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER));
+            }
         }
         let _ = win.show();
     });
+}
+
+/// Move and resize the prompter in one step, as its resize handles ask: a handle on the left
+/// or top edge moves the window as it resizes it. The handles keep to the minimum size
+/// themselves; it is enforced here too.
+pub fn set_prompter_frame(app: &AppHandle, f: crate::session::PointRect, font: f64) {
+    if ![f.x, f.y, f.w, f.h].iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app2.get_webview_window("prompter") else { return };
+        let w = f.w.clamp(PROMPTER_MIN_W, 4000.0).round();
+        let h = f.h.clamp(prompter_min_h(font), 3000.0).round();
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let _ = win.set_position(tauri::LogicalPosition::new(f.x.round(), f.y.round()));
+    });
+}
+
+/// The prompter's frame in desktop points, gutter included, if it is open.
+pub fn prompter_frame(app: &AppHandle) -> Option<crate::session::PointRect> {
+    let w = app.get_webview_window("prompter")?;
+    let scale = w.scale_factor().ok()?;
+    let p = w.outer_position().ok()?.to_logical::<f64>(scale);
+    let s = w.inner_size().ok()?.to_logical::<f64>(scale);
+    Some(crate::session::PointRect { x: p.x, y: p.y, w: s.width, h: s.height })
 }
 
 pub fn set_prompter_visible(app: &AppHandle, visible: bool) {

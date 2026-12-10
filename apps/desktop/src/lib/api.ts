@@ -58,6 +58,7 @@ export const api = {
   prompterScript: () => invoke<Script>("prompter_script"),
   prompterStep: (step: 1 | -1) => invoke<void>("prompter_step", { step }),
   setPrompterVisible: (visible: boolean) => invoke<void>("set_prompter_visible", { visible }),
+  setPrompterFrame: (x: number, y: number, w: number, h: number) => invoke<void>("set_prompter_frame", { x, y, w, h }),
   dismissSession: () => invoke<void>("dismiss_session"),
   listProjects: () => invoke<ProjectSummary[]>("list_projects"),
   getProject: (dir: string) => invoke<ProjectDetail>("get_project", { dir }),

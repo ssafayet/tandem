@@ -39,7 +39,10 @@ where we deviate and the decisions taken.
    timed at a speaking rate) becomes cues in `tandem-core::prompter`, fixed when recording starts.
    The prompter shows the cue at recorded time plus an offset that next/previous line moves, so
    pausing holds the script and nothing about the recording itself changes. The prompter is a
-   Tandem window, so it is excluded from capture with no extra work on any platform.
+   Tandem window, so it is excluded from capture with no extra work on any platform. It can be
+   dragged and resized anywhere; it reopens where it was left, or top-centre of the recorded
+   display if that spot is no longer on a screen. macOS cannot resize a borderless window, so
+   its edges are handles that set the window's frame themselves.
 
 ## Milestones
 

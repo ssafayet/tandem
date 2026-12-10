@@ -59,6 +59,10 @@ pub async fn app_info(state: S<'_>) -> AppResult<AppInfo> {
 #[tauri::command]
 pub async fn update_settings(state: S<'_>, settings: Settings) -> AppResult<Vec<String>> {
     let old = state.settings();
+    let mut settings = settings;
+    // The prompter's frame is saved by the app when the prompter closes, not by the UI, which
+    // may hold an older copy.
+    settings.prompter.frame = old.prompter.frame;
     let new = state.update_settings(|s| *s = settings);
     if let Some(dir) = &new.recordings_dir {
         let _ = state.app.asset_protocol_scope().allow_directory(dir, true);
@@ -208,6 +212,14 @@ pub async fn prompter_script(state: S<'_>) -> AppResult<tandem_core::prompter::S
 #[tauri::command]
 pub async fn prompter_step(state: S<'_>, step: i32) -> AppResult<()> {
     session::prompter_step(state.inner(), step).await
+}
+
+/// Move and resize the prompter window together (its resize handles; see Prompter.tsx), in
+/// desktop points. Kept to the size the current font needs to stay readable.
+#[tauri::command]
+pub fn set_prompter_frame(state: S<'_>, x: f64, y: f64, w: f64, h: f64) {
+    let font = state.settings().prompter.font_size() as f64;
+    windows::set_prompter_frame(&state.app, session::PointRect { x, y, w, h }, font);
 }
 
 #[tauri::command]

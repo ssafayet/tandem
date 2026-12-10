@@ -30,3 +30,13 @@ export function prompterView(cues: Cue[], t: number): PrompterView {
   if (k < cues.length) return { kind: "waiting", index: k, inNanos: cues[k].startNanos - t };
   return { kind: "done" };
 }
+
+/**
+ * Smallest the prompter window can be resized to, in points, gutter included: one line of the
+ * current cue at `font`, and the header. Mirrors `prompter_min_h` in windows.rs.
+ */
+export function prompterMinSize(font: number): { w: number; h: number } {
+  const current = Math.ceil(font * 1.25);
+  const next = Math.ceil(font * 0.55 * 1.35);
+  return { w: 320, h: Math.ceil(current + next + 20 + 10 + 2 * 14 + 2 * 12 + 6) };
+}
