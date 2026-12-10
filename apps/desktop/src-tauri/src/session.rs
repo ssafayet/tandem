@@ -123,6 +123,9 @@ struct Active {
     ink: Vec<InkStroke>,
     ink_target: Option<InkTarget>,
     prompter: Option<Prompter>,
+    /// The settings this recording started with: the app's own, or those with a CLI
+    /// recording's overrides applied (see control.rs). Never saved.
+    settings: Settings,
 }
 
 pub struct SessionController {
@@ -203,17 +206,23 @@ pub async fn emit(state: &AppState) {
         let s = state.session.lock().await;
         s.snapshot(state.now(), &state.settings())
     };
-    let _ = state.app.emit("session", &snap);
     crate::tray::refresh(&state.app, snap.phase);
+    let _ = state.app.emit("session", &snap);
+    let _ = state.session_updates.send(snap);
 }
 
 fn even_canvas(settings: &Settings, aspect: f64) -> CanvasSize {
     CanvasSize::fit(aspect, settings.max_long_edge, settings.max_short_edge)
 }
 
-/// Full start: validate → create project → prepare helper → countdown → record.
+/// Full start with the app's settings: validate → create project → prepare helper →
+/// countdown → record.
 pub async fn start(state: &Arc<AppState>) -> AppResult<()> {
-    let settings = state.settings();
+    start_with(state, state.settings()).await
+}
+
+/// Start with settings that apply to this recording only (nothing is saved).
+pub async fn start_with(state: &Arc<AppState>, settings: Settings) -> AppResult<()> {
     {
         let mut s = state.session.lock().await;
         if s.phase.is_active() {
@@ -328,6 +337,7 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
             ink: Vec::new(),
             ink_target: None,
             prompter: script.map(|script| Prompter { script, offset_nanos: 0, visible: true }),
+            settings: settings.clone(),
         });
     }
 
@@ -393,8 +403,9 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
     windows::show_countdown(&state.app);
 
     let st = state.clone();
+    let countdown = settings.countdown_seconds.min(10);
     let task = tokio::spawn(async move {
-        let mut n = settings_countdown(&st);
+        let mut n = countdown;
         while n > 0 {
             {
                 let mut s = st.session.lock().await;
@@ -418,10 +429,6 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
     Ok(())
 }
 
-fn settings_countdown(state: &AppState) -> u32 {
-    state.settings().countdown_seconds.min(10)
-}
-
 /// Countdown finished: start persisting media.
 async fn begin(state: &Arc<AppState>) -> AppResult<()> {
     let session_id = {
@@ -442,7 +449,7 @@ async fn begin(state: &Arc<AppState>) -> AppResult<()> {
             a.clock.start(now);
             a.project.append_journal(&JournalEntry::SessionStarted { at: chrono::Utc::now() })?;
             if a.manifest.sources.screen.is_some() {
-                a.ink_target = ink_target(state, &state.settings());
+                a.ink_target = ink_target(state, &a.settings);
             }
         }
     }
@@ -606,7 +613,9 @@ pub async fn toggle_camera(state: &Arc<AppState>) -> AppResult<()> {
 
 /// Show the floating bubble at the composition's bubble position.
 pub async fn show_bubble(state: &AppState, comp: &Composition, display_id: Option<String>) -> AppResult<()> {
-    let settings = state.settings();
+    // The recording's camera while one is in progress; the chosen one otherwise.
+    let session_settings = state.session.lock().await.active.as_ref().map(|a| a.settings.clone());
+    let settings = session_settings.unwrap_or_else(|| state.settings());
     let Some(device_id) = settings.camera_id.clone() else { return Ok(()) };
     let helper = state.helper().await?;
     let _: serde_json::Value = helper

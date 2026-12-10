@@ -16,12 +16,13 @@ tauri-build = { version = "2.8", features = [] }
 [dependencies]
 tandem-core.workspace = true
 tandem-protocol.workspace = true
+tandem-control.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 ts-rs.workspace = true
 tauri = { version = "2.13", features = ["tray-icon", "image-png", "macos-private-api", "protocol-asset"] }
 tauri-plugin-global-shortcut = "2.4"

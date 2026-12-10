@@ -49,7 +49,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/tandem-capture"],
+    "externalBin": ["binaries/tandem-capture", "binaries/tandem-cli"],
     "macOS": {
       "minimumSystemVersion": "14.0",
       "infoPlist": "Info.plist",
