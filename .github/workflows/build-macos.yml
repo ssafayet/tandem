@@ -62,7 +62,7 @@ jobs:
           for f in "$app" "$app/Contents/MacOS/tandem-capture" "$app/Contents/MacOS/tandem-cli"; do
             echo "== ${f#"$mnt"/}"
             codesign -dv "$f" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
-            # A stable designated requirement (certificate root = H"…") keeps users' permissions.
+            # A requirement pinned to the certificate (certificate leaf/root = H"…") keeps permissions.
             codesign -dr - "$f" 2>&1 | grep '^designated'
           done
           echo "Info.plist version: $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
