@@ -63,7 +63,8 @@ jobs:
             echo "== ${f#"$mnt"/}"
             codesign -dv "$f" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
             # A requirement pinned to the certificate (certificate leaf/root = H"…") keeps permissions.
-            codesign -dr - "$f" 2>&1 | grep '^designated'
+            # Ad-hoc prints it commented out ("# designated => cdhash …"); this line only logs.
+            codesign -dr - "$f" 2>&1 | grep 'designated =>' || true
           done
           echo "Info.plist version: $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
           echo "CLI: $("$app/Contents/MacOS/tandem-cli" --version)"
