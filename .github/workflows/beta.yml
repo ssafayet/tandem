@@ -1,0 +1,70 @@
+name: Beta
+# Every push to develop (a merged pull request) is tested, built and published as a GitHub
+# pre-release: v<develop's version>-beta.<run number>, e.g. v0.2.0-beta.14.
+on:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer merge supersedes a beta that is still building.
+  group: beta
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        run: |
+          base="$(scripts/set-version.sh)"
+          if [[ "$base" == *-* ]]; then
+            echo "::error::develop's version ($base) must be a plain x.y.z; the beta suffix is added here."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$base" >/dev/null; then
+            echo "::error::v$base is already released, so a $base beta would look older than it. Bump develop to the next version: scripts/set-version.sh <next>"
+            exit 1
+          fi
+          echo "version=$base-beta.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [version, ci]
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: macos-dmg, path: out }
+      - name: Publish pre-release v${{ needs.version.outputs.version }}
+        run: |
+          {
+            echo "Beta build of \`develop\` at ${GITHUB_SHA::7}. Betas may be unstable; use the latest"
+            echo "[release](https://github.com/$GITHUB_REPOSITORY/releases/latest) for everyday recording."
+            echo
+            cat .github/release-install-notes.md
+          } > notes.md
+          gh release create "v$VERSION" out/* \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Tandem $VERSION" \
+            --notes-file notes.md

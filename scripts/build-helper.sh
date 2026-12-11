@@ -15,8 +15,12 @@ case "$(uname -s)" in
     swift build --package-path "$pkg" -c "$config"
     bin="$pkg/.build/$config/tandem-capture"
     # A stable signing identity keeps macOS privacy grants across rebuilds.
+    # TANDEM_SIGN_IDENTITY=- asks for an ad-hoc signature on purpose (CI without a certificate).
     identity="${TANDEM_SIGN_IDENTITY:-Tandem Developer}"
-    if security find-identity -v -p codesigning | grep -q "\"$identity\""; then
+    if [ "$identity" = "-" ]; then
+      codesign --force --sign - --identifier app.tandem.recorder.capture \
+        --entitlements "$pkg/Support/entitlements.plist" --options runtime "$bin"
+    elif security find-identity -v -p codesigning | grep -q "\"$identity\""; then
       codesign --force --sign "$identity" --identifier app.tandem.recorder.capture \
         --entitlements "$pkg/Support/entitlements.plist" --options runtime "$bin"
     else
