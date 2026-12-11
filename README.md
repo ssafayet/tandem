@@ -15,6 +15,12 @@
 Status: early development, macOS 14+ on Apple Silicon first. Windows and Linux will follow behind
 the same helper contract — see [docs/PORTING.md](docs/PORTING.md).
 
+## Download
+
+Get the latest DMG from [Releases](https://github.com/ssafayet/tandem/releases/latest) (Apple
+Silicon, macOS 14+). Betas of the next version are published there as pre-releases. Tandem isn't
+notarized yet, so the first launch needs **Open Anyway** in System Settings → Privacy & Security.
+
 ## Build from source (macOS)
 
 Requirements: Xcode command-line tools (Swift 5.10+), Rust 1.80+, Node 22+, pnpm 10.
@@ -43,7 +49,7 @@ Code Signing), or set `TANDEM_SIGN_IDENTITY` to your own identity.
 | `crates/tandem-conformance` | Test driver every capture helper must pass |
 | `crates/tandem-control` | The `tandem` command line and its contract with the running app |
 | `native/macos/TandemCapture` | macOS helper: ScreenCaptureKit + AVFoundation |
-| `docs/` | Plan, protocol, porting guide |
+| `docs/` | Plan, protocol, porting guide, [branches and releases](docs/RELEASING.md) |
 
 ## Tests
 

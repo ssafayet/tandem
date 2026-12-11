@@ -1,0 +1,76 @@
+name: Release
+# Pushing a tag vX.Y.Z on main tests, builds and publishes the GitHub release.
+# The tag must match the version in the repo (scripts/set-version.sh) and be on main.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      previous: ${{ steps.v.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - id: v
+        run: |
+          tagged="${GITHUB_REF_NAME#v}"
+          repo="$(scripts/set-version.sh)"
+          if [ "$tagged" != "$repo" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version in the repo ($repo). Delete the tag, run scripts/set-version.sh $tagged on develop, merge to main, and tag again."
+            exit 1
+          fi
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at ${GITHUB_SHA::7}, which is not on main. Releases are tagged on main."
+            exit 1
+          fi
+          # Release notes count from the last full release, not from the betas in between.
+          previous="$(git tag --list 'v*' --sort=-v:refname | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
+          echo "version=$repo" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [verify, ci]
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      version: ${{ needs.verify.outputs.version }}
+    secrets: inherit
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      PREVIOUS: ${{ needs.verify.outputs.previous }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: macos-dmg, path: out }
+      - name: Publish release v${{ needs.verify.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --verify-tag \
+            --latest \
+            --title "Tandem $VERSION" \
+            --notes "$(cat .github/release-install-notes.md)" \
+            --generate-notes \
+            ${PREVIOUS:+--notes-start-tag "$PREVIOUS"}
