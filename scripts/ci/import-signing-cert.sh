@@ -41,7 +41,6 @@ security list-keychains -d user -s "$keychain" $(security list-keychains -d user
 # codesign refuses a self-signed certificate (CSSMERR_TP_NOT_TRUSTED) until it is trusted for code
 # signing. A certificate Apple issued is already trusted, and trusting it again is harmless.
 security find-certificate -c "$identity" -p "$keychain" > "$pem"
-sudo security authorizationdb write com.apple.trust-settings.admin allow >/dev/null
 sudo security add-trusted-cert -d -r trustRoot -p codeSign \
   -k /Library/Keychains/System.keychain "$pem"
 

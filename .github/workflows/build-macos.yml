@@ -47,17 +47,24 @@ jobs:
       - name: Tandem.app and DMG
         run: pnpm --filter @tandem/desktop tauri build --bundles dmg
 
-      - name: Collect
+      - name: Collect and check the DMG
         run: |
-          bundle=target/release/bundle   # the Cargo workspace's target, not src-tauri's
           name="Tandem-$VERSION-macos-arm64.dmg"
           mkdir -p out
-          cp "$bundle"/dmg/*.dmg "out/$name"
-          (cd out && shasum -a 256 "$name" > "$name.sha256")
-          app="$bundle/macos/Tandem.app"
+          cp target/release/bundle/dmg/*.dmg "out/$name"   # the Cargo workspace's target
+          (cd out && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          # Check what users get: the app inside the DMG (Tauri removes the loose .app).
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "out/$name" >/dev/null
+          trap 'hdiutil detach -quiet "$mnt"' EXIT
+          app="$mnt/Tandem.app"
           codesign --verify --deep --strict "$app"
-          echo "Signature:"; codesign -dv "$app" 2>&1 | grep -E '^(Authority|Signature|Identifier)' || true
-          cat out/*.sha256
+          for f in "$app" "$app/Contents/MacOS/tandem-capture" "$app/Contents/MacOS/tandem-cli"; do
+            echo "== ${f#"$mnt"/}"
+            codesign -dv "$f" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
+          done
+          echo "Info.plist version: $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+          echo "CLI: $("$app/Contents/MacOS/tandem-cli" --version)"
 
       - uses: actions/upload-artifact@v4
         with:
