@@ -21,8 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v5
-        with: { node-version: 22 }
       - id: v
         run: |
           tagged="${GITHUB_REF_NAME#v}"
