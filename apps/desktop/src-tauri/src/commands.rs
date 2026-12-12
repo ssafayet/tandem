@@ -42,7 +42,7 @@ pub async fn app_info(state: S<'_>) -> AppResult<AppInfo> {
         Err(e) => (None, Some(e)),
     };
     let settings = state.settings();
-    let conflicts = shortcuts::apply(&state.app, &settings.shortcuts);
+    let conflicts = shortcuts::apply(&state.app, &settings.shortcuts, settings.prompter.enabled);
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         platform: std::env::consts::OS.into(),
@@ -59,16 +59,16 @@ pub async fn app_info(state: S<'_>) -> AppResult<AppInfo> {
 #[tauri::command]
 pub async fn update_settings(state: S<'_>, settings: Settings) -> AppResult<Vec<String>> {
     let old = state.settings();
+    let mut settings = settings;
+    // The prompter's frame is saved by the app when the prompter closes, not by the UI, which
+    // may hold an older copy.
+    settings.prompter.frame = old.prompter.frame;
     let new = state.update_settings(|s| *s = settings);
     if let Some(dir) = &new.recordings_dir {
         let _ = state.app.asset_protocol_scope().allow_directory(dir, true);
     }
-    if old.shortcuts.record != new.shortcuts.record
-        || old.shortcuts.pause != new.shortcuts.pause
-        || old.shortcuts.mute != new.shortcuts.mute
-        || old.shortcuts.camera != new.shortcuts.camera
-    {
-        return Ok(shortcuts::apply(&state.app, &new.shortcuts));
+    if old.shortcuts != new.shortcuts || old.prompter.enabled != new.prompter.enabled {
+        return Ok(shortcuts::apply(&state.app, &new.shortcuts, new.prompter.enabled));
     }
     Ok(Vec::new())
 }
@@ -181,6 +181,57 @@ pub async fn clear_ink(state: S<'_>) -> AppResult<()> {
 #[tauri::command]
 pub async fn ink_layout(state: S<'_>) -> AppResult<session::InkLayout> {
     session::ink_layout(state.inner()).await
+}
+
+/// Read a script file chosen in the recorder. Scripts are text, so anything large is refused
+/// rather than loaded into settings.
+#[tauri::command]
+pub async fn read_script_file(path: PathBuf) -> AppResult<String> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let size = std::fs::metadata(&path).map_err(|e| AppError::new("fileError", format!("Cannot open the script: {e}")))?.len();
+    if size > MAX_BYTES {
+        return Err(AppError::new("scriptTooLarge", "That file is too large for a script (over 1 MB)."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| AppError::new("fileError", format!("Cannot read the script: {e}")))?;
+    String::from_utf8(bytes).map_err(|_| AppError::new("scriptNotText", "That file is not plain text. Save the script as UTF-8 text or SRT."))
+}
+
+/// Parse a script as the prompter will, for the recorder's summary and errors.
+#[tauri::command]
+pub fn parse_script(text: String, wpm: u32) -> AppResult<tandem_core::prompter::Script> {
+    tandem_core::prompter::parse(&text, wpm).map_err(|e| AppError::new("scriptInvalid", e.to_string()))
+}
+
+/// The recording's script, for the prompter window.
+#[tauri::command]
+pub async fn prompter_script(state: S<'_>) -> AppResult<tandem_core::prompter::Script> {
+    session::prompter_script(state.inner()).await
+}
+
+/// Next line (1) or previous line (-1).
+#[tauri::command]
+pub async fn prompter_step(state: S<'_>, step: i32) -> AppResult<()> {
+    session::prompter_step(state.inner(), step).await
+}
+
+/// Move and resize the prompter window together (its resize handles; see Prompter.tsx), in
+/// desktop points. Kept to the size the current font needs to stay readable.
+#[tauri::command]
+pub fn set_prompter_frame(state: S<'_>, x: f64, y: f64, w: f64, h: f64) {
+    let font = state.settings().prompter.font_size() as f64;
+    windows::set_prompter_frame(&state.app, session::PointRect { x, y, w, h }, font);
+}
+
+#[tauri::command]
+pub async fn set_prompter_visible(state: S<'_>, visible: bool) -> AppResult<()> {
+    session::set_prompter_visible(state.inner(), visible).await
+}
+
+/// Allow full screen for the main window's wide views only. Returns true if this left full
+/// screen, so the caller can wait for that before resizing.
+#[tauri::command]
+pub fn set_main_fullscreen_allowed(app: tauri::AppHandle, allowed: bool) -> bool {
+    windows::set_main_fullscreen_allowed(&app, allowed)
 }
 
 /// The recording toolbar's layout panel opened (with its height) or closed (0).

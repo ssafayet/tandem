@@ -35,13 +35,26 @@ where we deviate and the decisions taken.
    with their timing (`ink.json`, journaled live) and drawn at render time through the screen layer,
    so they follow layout changes and can be hidden or removed after recording. The overlay that
    shows them live is a Tandem window and therefore excluded from capture like every other.
-8. **Windows helper in Rust, with shared media code.** Windows has no AVAssetWriter equivalent that
-   writes our segment format, so muxing (fragmented and fast-start MP4), compositing (tiny-skia),
-   colour conversion and audio framing live in the platform-neutral `tandem-media` crate, tested on
-   every OS. The Windows helper drives Windows.Graphics.Capture, Media Foundation and WASAPI only.
-   Shell windows exclude themselves from capture with `WDA_EXCLUDEFROMCAPTURE` (deviation 4 still
-   holds: it is the capture system's own exclusion, applied per window because Windows has no
-   per-process filter).
+8. **Teleprompter cues run on recorded time.** A script (SRT with its own timings, or plain text
+   timed at a speaking rate) becomes cues in `tandem-core::prompter`, fixed when recording starts.
+   The prompter shows the cue at recorded time plus an offset that next/previous line moves, so
+   pausing holds the script and nothing about the recording itself changes. The prompter is a
+   Tandem window, so it is excluded from capture with no extra work on any platform. It can be
+   dragged and resized anywhere; it reopens where it was left, or top-centre of the recorded
+   display if that spot is no longer on a screen. macOS cannot resize a borderless window, so
+   its edges are handles that set the window's frame themselves.
+9. **The command line drives the app; it does not capture.** `tandem` (crates/tandem-control)
+   talks to the running app over a token-protected loopback socket, and the app records through
+   the same session controller as the UI. Capture permissions belong to the app, so a CLI that
+   captured by itself would need its own grant in every terminal and agent. Options given to
+   `record start` apply to that recording only and are never saved. See `CLI.md`.
+10. **Windows helper in Rust, with shared media code.** Windows has no AVAssetWriter equivalent that
+    writes our segment format, so muxing (fragmented and fast-start MP4), compositing (tiny-skia),
+    colour conversion and audio framing live in the platform-neutral `tandem-media` crate, tested on
+    every OS. The Windows helper drives Windows.Graphics.Capture, Media Foundation and WASAPI only.
+    Shell windows exclude themselves from capture with `WDA_EXCLUDEFROMCAPTURE` (deviation 4 still
+    holds: it is the capture system's own exclusion, applied per window because Windows has no
+    per-process filter).
 
 ## Milestones
 

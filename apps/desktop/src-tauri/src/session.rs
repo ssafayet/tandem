@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tandem_core::layout::{snap_bubble, CanvasSize, Composition, CompositionEvent, LayoutKind};
 use tandem_core::project::{Edits, JournalEntry, Manifest, Project, ProjectState, AudioInfo, TrackRecord, VideoInfo};
+use tandem_core::prompter::{self, Script};
 use tandem_core::session::{ActiveClock, SessionInput, SessionPhase};
 use tandem_protocol::*;
 use tauri::Emitter;
@@ -39,6 +40,12 @@ pub struct SessionSnapshot {
     pub drawing: bool,
     /// Locked drawings are on screen and can be cleared.
     pub can_clear: bool,
+    /// This session has a script to prompt from (see `prompter_script`).
+    pub has_prompter: bool,
+    pub prompter_visible: bool,
+    /// Added to recorded time to get the script's time: moved by next/previous line.
+    #[ts(type = "number")]
+    pub prompter_offset_nanos: i64,
     pub warning: Option<String>,
     pub error: Option<AppError>,
 }
@@ -86,6 +93,14 @@ pub struct InkStrokeInput {
     pub points: Vec<InkPointInput>,
 }
 
+/// The script this session prompts from, fixed when recording starts so editing it in the
+/// recorder mid-take changes nothing on screen.
+struct Prompter {
+    script: Script,
+    offset_nanos: i64,
+    visible: bool,
+}
+
 /// The ink overlay and the recorded area, in desktop points.
 #[derive(Debug, Clone, Copy)]
 struct InkTarget {
@@ -107,6 +122,10 @@ struct Active {
     countdown_task: Option<tokio::task::JoinHandle<()>>,
     ink: Vec<InkStroke>,
     ink_target: Option<InkTarget>,
+    prompter: Option<Prompter>,
+    /// The settings this recording started with: the app's own, or those with a CLI
+    /// recording's overrides applied (see control.rs). Never saved.
+    settings: Settings,
 }
 
 pub struct SessionController {
@@ -155,6 +174,9 @@ impl SessionController {
             can_draw: a.map_or(false, |a| a.ink_target.is_some()),
             drawing: self.drawing,
             can_clear: a.map_or(false, |a| a.ink.iter().any(|k| k.persistent && k.cleared_nanos.is_none())),
+            has_prompter: a.map_or(false, |a| a.prompter.is_some()),
+            prompter_visible: a.and_then(|a| a.prompter.as_ref()).map_or(false, |p| p.visible),
+            prompter_offset_nanos: a.and_then(|a| a.prompter.as_ref()).map_or(0, |p| p.offset_nanos),
             warning: self.warning.clone(),
             error: self.error.clone(),
         }
@@ -184,17 +206,23 @@ pub async fn emit(state: &AppState) {
         let s = state.session.lock().await;
         s.snapshot(state.now(), &state.settings())
     };
-    let _ = state.app.emit("session", &snap);
     crate::tray::refresh(&state.app, snap.phase);
+    let _ = state.app.emit("session", &snap);
+    let _ = state.session_updates.send(snap);
 }
 
 fn even_canvas(settings: &Settings, aspect: f64) -> CanvasSize {
     CanvasSize::fit(aspect, settings.max_long_edge, settings.max_short_edge)
 }
 
-/// Full start: validate → create project → prepare helper → countdown → record.
+/// Full start with the app's settings: validate → create project → prepare helper →
+/// countdown → record.
 pub async fn start(state: &Arc<AppState>) -> AppResult<()> {
-    let settings = state.settings();
+    start_with(state, state.settings()).await
+}
+
+/// Start with settings that apply to this recording only (nothing is saved).
+pub async fn start_with(state: &Arc<AppState>, settings: Settings) -> AppResult<()> {
     {
         let mut s = state.session.lock().await;
         if s.phase.is_active() {
@@ -280,8 +308,21 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
     let project = Project::create(&root, &manifest, &edits)?;
     let session_id = manifest.session_id.clone();
 
+    // A script that cannot be read never blocks a recording; the toolbar says why it is missing.
+    let (script, script_warning) = if settings.prompter.enabled && !settings.prompter.script.trim().is_empty() {
+        match prompter::parse(&settings.prompter.script, settings.prompter.wpm) {
+            Ok(script) => (Some(script), None),
+            Err(e) => (None, Some(format!("The teleprompter is off for this recording. {e}"))),
+        }
+    } else {
+        (None, None)
+    };
+
     {
         let mut s = state.session.lock().await;
+        if script_warning.is_some() {
+            s.warning = script_warning;
+        }
         s.active = Some(Active {
             project: Project { dir: project.dir.clone() },
             manifest: manifest.clone(),
@@ -295,6 +336,8 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
             countdown_task: None,
             ink: Vec::new(),
             ink_target: None,
+            prompter: script.map(|script| Prompter { script, offset_nanos: 0, visible: true }),
+            settings: settings.clone(),
         });
     }
 
@@ -353,11 +396,16 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
         let _ = show_bubble(state, &composition, None).await;
     }
     windows::hide_main(&state.app);
+    // The prompter opens with the countdown, so the first line can be read before it ends.
+    if state.session.lock().await.active.as_ref().map_or(false, |a| a.prompter.is_some()) {
+        show_prompter(state, settings);
+    }
     windows::show_countdown(&state.app);
 
     let st = state.clone();
+    let countdown = settings.countdown_seconds.min(10);
     let task = tokio::spawn(async move {
-        let mut n = settings_countdown(&st);
+        let mut n = countdown;
         while n > 0 {
             {
                 let mut s = st.session.lock().await;
@@ -381,10 +429,6 @@ async fn prepare(state: &Arc<AppState>, settings: &Settings) -> AppResult<()> {
     Ok(())
 }
 
-fn settings_countdown(state: &AppState) -> u32 {
-    state.settings().countdown_seconds.min(10)
-}
-
 /// Countdown finished: start persisting media.
 async fn begin(state: &Arc<AppState>) -> AppResult<()> {
     let session_id = {
@@ -405,7 +449,7 @@ async fn begin(state: &Arc<AppState>) -> AppResult<()> {
             a.clock.start(now);
             a.project.append_journal(&JournalEntry::SessionStarted { at: chrono::Utc::now() })?;
             if a.manifest.sources.screen.is_some() {
-                a.ink_target = ink_target(state, &state.settings());
+                a.ink_target = ink_target(state, &a.settings);
             }
         }
     }
@@ -443,6 +487,7 @@ pub async fn cancel_countdown(state: &Arc<AppState>) -> AppResult<()> {
     }
     let _ = std::fs::remove_dir_all(dir);
     windows::close_countdown(&state.app);
+    close_prompter(state);
     windows::show_main(&state.app, None);
     emit(state).await;
     Ok(())
@@ -568,7 +613,9 @@ pub async fn toggle_camera(state: &Arc<AppState>) -> AppResult<()> {
 
 /// Show the floating bubble at the composition's bubble position.
 pub async fn show_bubble(state: &AppState, comp: &Composition, display_id: Option<String>) -> AppResult<()> {
-    let settings = state.settings();
+    // The recording's camera while one is in progress; the chosen one otherwise.
+    let session_settings = state.session.lock().await.active.as_ref().map(|a| a.settings.clone());
+    let settings = session_settings.unwrap_or_else(|| state.settings());
     let Some(device_id) = settings.camera_id.clone() else { return Ok(()) };
     let helper = state.helper().await?;
     let _: serde_json::Value = helper
@@ -686,6 +733,7 @@ pub async fn stop(state: &Arc<AppState>) -> AppResult<PathBuf> {
     emit(state).await;
     windows::close_toolbar(&state.app);
     windows::close_ink(&state.app);
+    close_prompter(state);
     let result: AppResult<StopResult> = match state.helper().await {
         Ok(h) => h.call(Request::StopSession { session_id }).await,
         Err(e) => Err(e),
@@ -777,6 +825,7 @@ pub async fn abort(state: &Arc<AppState>, error: Option<AppError>) -> AppResult<
         }
         windows::close_toolbar(&state.app);
         windows::close_ink(&state.app);
+        close_prompter(state);
         let dir = finalize(state, None).await.ok();
         let mut s = state.session.lock().await;
         s.phase = SessionPhase::Failed;
@@ -799,6 +848,80 @@ pub async fn reset(state: &Arc<AppState>) {
         s.warning = None;
     }
     emit(state).await;
+}
+
+/// Open the prompter at the top of the display being recorded, just under the menu bar: as
+/// close to the camera as the screen allows, so your eyes stay near the lens.
+fn show_prompter(state: &AppState, settings: &Settings) {
+    let display = ink_target(state, settings).map(|t| t.overlay).or_else(|| {
+        let d = state.displays.lock().unwrap().iter().find(|d| d.is_main).cloned()?;
+        Some(PointRect { x: d.x as f64, y: d.y as f64, w: d.width as f64, h: d.height as f64 })
+    });
+    windows::show_prompter(&state.app, display, settings.prompter.frame, settings.prompter.font_size() as f64);
+}
+
+/// Close the prompter, remembering where it was left for the next recording.
+fn close_prompter(state: &AppState) {
+    if let Some(frame) = windows::prompter_frame(&state.app) {
+        if state.settings().prompter.frame != Some(frame) {
+            state.update_settings(|s| s.prompter.frame = Some(frame));
+        }
+    }
+    windows::close_prompter(&state.app);
+}
+
+/// The session's script, for the prompter window.
+pub async fn prompter_script(state: &Arc<AppState>) -> AppResult<Script> {
+    state
+        .session
+        .lock()
+        .await
+        .active
+        .as_ref()
+        .and_then(|a| a.prompter.as_ref())
+        .map(|p| p.script.clone())
+        .ok_or_else(|| AppError::new("sessionState", "There is no script for this recording."))
+}
+
+/// Jump the script to the next line (`step > 0`) or back (`step < 0`). Recording time is not
+/// touched: only the script's offset from it moves. Works while paused, to line up a retake.
+pub async fn prompter_step(state: &Arc<AppState>, step: i32) -> AppResult<()> {
+    {
+        let mut s = state.session.lock().await;
+        let live = matches!(s.phase, SessionPhase::Countdown | SessionPhase::Recording | SessionPhase::Paused);
+        let now = state.now();
+        let Some(a) = s.active.as_mut().filter(|_| live) else { return Ok(()) };
+        let active = a.clock.active(now);
+        let Some(p) = a.prompter.as_mut() else { return Ok(()) };
+        let t = (active + p.offset_nanos).max(0);
+        let target = if step > 0 {
+            prompter::next_start(&p.script.cues, t)
+        } else {
+            prompter::previous_start(&p.script.cues, t)
+        };
+        let Some(target) = target else { return Ok(()) };
+        p.offset_nanos = target - active;
+        if !p.visible {
+            p.visible = true;
+            windows::set_prompter_visible(&state.app, true);
+        }
+    }
+    emit(state).await;
+    Ok(())
+}
+
+pub async fn set_prompter_visible(state: &Arc<AppState>, visible: bool) -> AppResult<()> {
+    {
+        let mut s = state.session.lock().await;
+        let Some(p) = s.active.as_mut().and_then(|a| a.prompter.as_mut()) else { return Ok(()) };
+        if p.visible == visible {
+            return Ok(());
+        }
+        p.visible = visible;
+        windows::set_prompter_visible(&state.app, visible);
+    }
+    emit(state).await;
+    Ok(())
 }
 
 /// The display to cover with the ink overlay and the recorded area inside it, from the

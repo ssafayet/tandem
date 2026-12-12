@@ -55,6 +55,10 @@ follow `docs/PROTOCOL.md`. In short:
 - [ ] The spec's verification scenarios (`Local-Screen-Camera-Recorder-Spec-v1.md` §10) are run and
       logged before the platform is announced.
 
+The `tandem` command line (`crates/tandem-control`) is shared too. Its only platform code opens
+the app when it is not running: on macOS through Launch Services, elsewhere by starting the app's
+executable next to the CLI. Check `tandem status` opens the app on a new platform.
+
 Nothing under `apps/` or `crates/` should need an `if platform` branch for capture behaviour. If you
 find you need one, extend the protocol (bump `PROTOCOL_VERSION` for breaking changes) instead.
 

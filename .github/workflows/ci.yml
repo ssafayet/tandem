@@ -1,41 +1,54 @@
 name: CI
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
+  # develop and release tags run CI through beta.yml and release.yml, before they publish.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   core:
     # Platform-neutral crates and the UI build on every OS we intend to support.
     strategy:
+      fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest, windows-latest]
+        os: [macos-15, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p tandem-protocol -p tandem-core -p tandem-media
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p tandem-protocol -p tandem-core -p tandem-media -p tandem-control
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @tandem/desktop typecheck
 
   macos-helper:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: swift build --package-path native/macos/TandemCapture -c release
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Conformance (read-only; CI has no screen permission)
         run: cargo run -p tandem-conformance -- native/macos/TandemCapture/.build/release/tandem-capture
 
   windows-helper:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p tandem-capture-windows --release -- -D warnings
       - run: cargo build -p tandem-capture-windows --release
       - name: Conformance (read-only; CI has no camera or microphone)

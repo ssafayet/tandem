@@ -1,0 +1,21 @@
+[package]
+name = "tandem-control"
+description = "Drive a running Tandem from the command line: the control contract, its client, and the `tandem` CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "tandem_control"
+
+[[bin]]
+name = "tandem"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+dirs = "7"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,77 @@
+name: Build macOS
+# Builds Tandem.app into a DMG for one version and uploads it as the artifact `macos-dmg`.
+# Called by beta.yml and release.yml; it publishes nothing itself.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into the build, e.g. 0.2.0 or 0.2.0-beta.14
+        required: true
+        type: string
+    secrets:
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    # Apple Silicon. The DMG is aarch64-only, like the app's macOS 14+ Apple Silicon target.
+    runs-on: macos-15
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+
+      - name: Stamp version ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION"
+
+      - name: Signing identity
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: scripts/ci/import-signing-cert.sh
+
+      - name: Capture helper and CLI
+        run: scripts/build-helper.sh release
+
+      - name: Tandem.app and DMG
+        run: pnpm --filter @tandem/desktop tauri build --bundles dmg
+
+      - name: Collect and check the DMG
+        run: |
+          name="Tandem-$VERSION-macos-arm64.dmg"
+          mkdir -p out
+          cp target/release/bundle/dmg/*.dmg "out/$name"   # the Cargo workspace's target
+          (cd out && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          # Check what users get: the app inside the DMG (Tauri removes the loose .app).
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "out/$name" >/dev/null
+          trap 'hdiutil detach -quiet "$mnt"' EXIT
+          app="$mnt/Tandem.app"
+          codesign --verify --deep --strict "$app"
+          for f in "$app" "$app/Contents/MacOS/tandem-capture" "$app/Contents/MacOS/tandem-cli"; do
+            echo "== ${f#"$mnt"/}"
+            codesign -dv "$f" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
+            # A requirement pinned to the certificate (certificate leaf/root = H"…") keeps permissions.
+            # Ad-hoc prints it commented out ("# designated => cdhash …"); this line only logs.
+            codesign -dr - "$f" 2>&1 | grep 'designated =>' || true
+          done
+          echo "Info.plist version: $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
+          echo "CLI: $("$app/Contents/MacOS/tandem-cli" --version)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

@@ -6,6 +6,7 @@ members = [
   "crates/tandem-conformance",
   "crates/tandem-media",
   "native/windows",
+  "crates/tandem-control",
   "apps/desktop/src-tauri",
 ]
 
@@ -26,6 +27,7 @@ ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
 tandem-protocol = { path = "crates/tandem-protocol" }
 tandem-core = { path = "crates/tandem-core" }
 tandem-media = { path = "crates/tandem-media" }
+tandem-control = { path = "crates/tandem-control" }
 
 [profile.release]
 codegen-units = 1

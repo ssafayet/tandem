@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use tandem_core::layout::Composition;
 use tandem_core::project::{read_json_with_backup, write_json_atomic};
 use tandem_protocol::ScreenSource;
+
+use crate::session::PointRect;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -31,7 +33,7 @@ pub enum DrawMode {
     Lock,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct Shortcuts {
@@ -40,6 +42,8 @@ pub struct Shortcuts {
     pub mute: String,
     pub camera: String,
     pub draw: String,
+    pub prompter_next: String,
+    pub prompter_previous: String,
 }
 
 impl Default for Shortcuts {
@@ -50,7 +54,52 @@ impl Default for Shortcuts {
             mute: "Alt+Shift+M".into(),
             camera: "Alt+Shift+C".into(),
             draw: "Alt+Shift+D".into(),
+            prompter_next: "Alt+Shift+N".into(),
+            prompter_previous: "Alt+Shift+B".into(),
         }
+    }
+}
+
+/// The teleprompter shown while recording. Only you see it: like every Tandem window it is
+/// excluded from capture.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct PrompterSettings {
+    pub enabled: bool,
+    /// The script as loaded or typed: SRT or plain text, told apart by content.
+    pub script: String,
+    /// Name of the file it came from, if any, to show in the recorder.
+    pub file_name: Option<String>,
+    /// Speaking rate for timing plain text. SRT keeps its own timings.
+    pub wpm: u32,
+    /// Size of the current line, in points.
+    pub font_size: u32,
+    /// Where you last left the prompter window, in desktop points, gutter included. `None`
+    /// opens it top-centre of the recorded display. Owned by the app: `update_settings` keeps
+    /// the stored value rather than whatever the UI sends.
+    pub frame: Option<PointRect>,
+}
+
+impl Default for PrompterSettings {
+    fn default() -> Self {
+        PrompterSettings {
+            enabled: false,
+            script: String::new(),
+            file_name: None,
+            wpm: tandem_core::prompter::DEFAULT_WPM,
+            font_size: 30,
+            frame: None,
+        }
+    }
+}
+
+impl PrompterSettings {
+    pub const MIN_FONT: u32 = 18;
+    pub const MAX_FONT: u32 = 56;
+
+    pub fn font_size(&self) -> u32 {
+        self.font_size.clamp(Self::MIN_FONT, Self::MAX_FONT)
     }
 }
 
@@ -76,6 +125,7 @@ pub struct Settings {
     pub fps: u32,
     pub shortcuts: Shortcuts,
     pub draw_mode: DrawMode,
+    pub prompter: PrompterSettings,
 }
 
 impl Default for Settings {
@@ -98,6 +148,7 @@ impl Default for Settings {
             fps: 30,
             shortcuts: Shortcuts::default(),
             draw_mode: DrawMode::default(),
+            prompter: PrompterSettings::default(),
         }
     }
 }

@@ -21,6 +21,7 @@
         "minWidth": 380,
         "minHeight": 560,
         "resizable": true,
+        "maximizable": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "center": true
@@ -48,7 +49,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/tandem-capture"],
+    "externalBin": ["binaries/tandem-capture", "binaries/tandem-cli"],
     "macOS": {
       "minimumSystemVersion": "14.0",
       "infoPlist": "Info.plist",

@@ -9,10 +9,18 @@
 - **Local and private.** No account, no uploads, no watermark, no time limit, works offline.
 - **Safe by design.** Recordings are written in 5-second checkpoints; a crash loses seconds, not the take.
 - **Tiny.** Native capture (no bundled FFmpeg) and a Tauri shell.
+- **Scriptable.** `tandem record start` / `stop` / `export` drive the app from a terminal, a
+  script or an AI agent, with JSON output. See [docs/CLI.md](docs/CLI.md).
 
 Status: early development. macOS 14+ on Apple Silicon is the reference platform. Windows 10 (2004)+
 and 11 (x64) builds exist but are new and untested on real hardware. Linux follows behind the same
 helper contract — see [docs/PORTING.md](docs/PORTING.md).
+
+## Download
+
+Get the latest DMG from [Releases](https://github.com/ssafayet/tandem/releases/latest) (Apple
+Silicon, macOS 14+). Betas of the next version are published there as pre-releases. Tandem isn't
+notarized yet, so the first launch needs **Open Anyway** in System Settings → Privacy & Security.
 
 ## Build from source (macOS)
 
@@ -20,7 +28,7 @@ Requirements: Xcode command-line tools (Swift 5.10+), Rust 1.80+, Node 22+, pnpm
 
 ```sh
 pnpm install
-scripts/build-helper.sh release     # builds + signs the Swift capture helper
+scripts/build-helper.sh release     # builds + signs the Swift capture helper, builds the CLI
 pnpm build                          # builds Tandem.app (apps/desktop/src-tauri/target/…)
 ```
 
@@ -61,9 +69,10 @@ Code Signing), or set `TANDEM_SIGN_IDENTITY` to your own identity.
 | `crates/tandem-protocol` | Contract between the app and a platform capture helper |
 | `crates/tandem-conformance` | Test driver every capture helper must pass |
 | `crates/tandem-media` | MP4 muxing, compositing, colour and audio for helpers without a system muxer (Windows, later Linux) |
+| `crates/tandem-control` | The `tandem` command line and its contract with the running app |
 | `native/macos/TandemCapture` | macOS helper: ScreenCaptureKit + AVFoundation |
 | `native/windows` | Windows helper: Windows.Graphics.Capture, Media Foundation, WASAPI |
-| `docs/` | Plan, protocol, porting guide |
+| `docs/` | Plan, protocol, porting guide, [branches and releases](docs/RELEASING.md) |
 
 ## Tests
 

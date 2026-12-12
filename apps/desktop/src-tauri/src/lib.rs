@@ -1,6 +1,7 @@
 //! Tandem desktop shell. Platform-neutral: all capture work goes through the helper.
 
 mod commands;
+mod control;
 mod error;
 mod helper;
 mod library;
@@ -52,6 +53,12 @@ pub fn run() {
             if let Some(main) = app.get_webview_window("main") {
                 windows::check_excluded(&main);
             }
+
+            // The `tandem` command line reaches the app through this (see control.rs).
+            if let Err(e) = control::start(state.clone()) {
+                eprintln!("[tandem] control server failed to start: {e}");
+            }
+
             tray::build(app.handle())?;
             spawn_event_loop(state.clone());
             Ok(())
@@ -79,10 +86,17 @@ pub fn run() {
             commands::camera_snapshot,
             commands::layout_preview,
             commands::set_toolbar_panel,
+            commands::set_main_fullscreen_allowed,
             commands::set_drawing,
             commands::add_ink_stroke,
             commands::clear_ink,
             commands::ink_layout,
+            commands::read_script_file,
+            commands::parse_script,
+            commands::prompter_script,
+            commands::prompter_step,
+            commands::set_prompter_visible,
+            commands::set_prompter_frame,
             commands::session_snapshot,
             commands::start_recording,
             commands::cancel_countdown,
@@ -129,6 +143,7 @@ pub fn run() {
         }
         RunEvent::Exit => {
             eprintln!("[tandem] exiting");
+            control::stop();
             app.state::<Arc<AppState>>().exit_now();
         }
         #[cfg(target_os = "macos")]
