@@ -74,7 +74,10 @@ helper only captures, encodes and decodes. Choices made:
 - The app's own windows call `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`; the camera bubble
   (a layered Win32 window in the helper) does the same.
 - Displays and windows are reported in points: physical pixels divided by their monitor's scale.
-  The app finds the overlay's monitor by that origin and places it in physical pixels.
+  The app finds the monitor under the drawing layer or the teleprompter by that rule and places
+  them in physical pixels.
+- The command line ships as `tandem-cli.exe` beside `tandem-desktop.exe`, which it starts when the
+  app is not running; `docs/CLI.md` shows how to put it on `PATH`.
 - System audio is WASAPI loopback of the default output, with a silent render stream so loopback
   keeps delivering while nothing plays.
 - The helper logs to `%LOCALAPPDATA%\app.tandem.recorder\logs\helper.log`.

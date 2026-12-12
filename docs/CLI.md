@@ -13,6 +13,18 @@ The CLI ships inside the app as `tandem-cli`. Put it on your `PATH` as `tandem`:
 ln -s /Applications/Tandem.app/Contents/MacOS/tandem-cli /usr/local/bin/tandem
 ```
 
+On Windows it is `tandem-cli.exe` beside `tandem-desktop.exe` in `%LOCALAPPDATA%\Tandem`. A copy
+would not find the app to open it, so put a small `tandem.cmd` that calls it on your `PATH`
+(PowerShell; open a new terminal afterwards):
+
+```powershell
+$bin = "$env:LOCALAPPDATA\Tandem\bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+Set-Content "$bin\tandem.cmd" '@"%LOCALAPPDATA%\Tandem\tandem-cli.exe" %*' -Encoding ascii
+$path = [Environment]::GetEnvironmentVariable("Path", "User")
+if (($path -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", "$path;$bin", "User") }
+```
+
 From source: `cargo install --path crates/tandem-control` (installs `tandem`). It still needs the
 Tandem app, which it opens when it is not running (`--no-launch` turns that off).
 
@@ -63,8 +75,9 @@ Options apply to that recording only; the app's settings are not changed:
 Anything not given comes from the app's settings. If a source those settings name is no longer
 connected, or none was ever chosen, the main display and the default camera and microphone are
 used, so a fresh install can record without choosing anything. `tandem sources` lists ids and
-names; `tandem permissions` shows what macOS has granted. Permission is granted to the Tandem
-app, once, in System Settings — never to the terminal or agent running `tandem`.
+names; `tandem permissions` shows what the system has granted. Permission is granted to the
+Tandem app, once, in System Settings (Windows: Settings → Privacy & security, for the camera and
+microphone) — never to the terminal or agent running `tandem`.
 
 ## Recordings and export
 
@@ -101,8 +114,9 @@ excluded from the recording, like every Tandem window.
 ## How it works
 
 The app listens on `127.0.0.1` on a random port and writes the port and a random token to
-`control.json` in its config folder (macOS: `~/Library/Application Support/app.tandem.recorder/`),
-readable only by you. Each command is one connection: a JSON request line with the token, then one
+`control.json` in its config folder (macOS: `~/Library/Application Support/app.tandem.recorder/`,
+Windows: `%APPDATA%\app.tandem.recorder\`), readable only by you (on Windows, through your user
+profile's permissions). Each command is one connection: a JSON request line with the token, then one
 JSON response line. The contract is `crates/tandem-control` (`Command`, `Response`), served by
 `apps/desktop/src-tauri/src/control.rs`, which calls the same session controller and library as the
 UI.

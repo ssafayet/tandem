@@ -39,10 +39,11 @@ where we deviate and the decisions taken.
    timed at a speaking rate) becomes cues in `tandem-core::prompter`, fixed when recording starts.
    The prompter shows the cue at recorded time plus an offset that next/previous line moves, so
    pausing holds the script and nothing about the recording itself changes. The prompter is a
-   Tandem window, so it is excluded from capture with no extra work on any platform. It can be
-   dragged and resized anywhere; it reopens where it was left, or top-centre of the recorded
-   display if that spot is no longer on a screen. macOS cannot resize a borderless window, so
-   its edges are handles that set the window's frame themselves.
+   Tandem window, so it is excluded from capture like the others (on Windows, by asking for it
+   when the window is created). It can be dragged and resized anywhere; it reopens where it was
+   left, or top-centre of the recorded display if that spot is no longer on a screen. macOS
+   cannot resize a borderless window, so its edges are handles that set the window's frame
+   themselves.
 9. **The command line drives the app; it does not capture.** `tandem` (crates/tandem-control)
    talks to the running app over a token-protected loopback socket, and the app records through
    the same session controller as the UI. Capture permissions belong to the app, so a CLI that
