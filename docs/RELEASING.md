@@ -34,8 +34,9 @@ When a pull request merges into `develop`, [beta.yml](../.github/workflows/beta.
 1. Checks that `develop`'s version has not been released yet. If `v0.2.0` already exists, a
    `0.2.0` beta would look older than the release. The job fails and asks for a version bump.
 2. Runs CI.
-3. Builds `Tandem-0.2.0-beta.<run>-macos-arm64.dmg`. The version inside the app, the CLI and the
-   helper is stamped to match.
+3. Builds `Tandem-0.2.0-beta.<run>-macos-arm64.dmg` and
+   `Tandem-0.2.0-beta.<run>-windows-x64-setup.exe`, side by side. The version inside the app, the
+   CLI and the helper is stamped to match.
 4. Publishes a GitHub **pre-release** tagged `v0.2.0-beta.<run>` on that commit.
 
 A newer merge cancels a beta that is still building.
@@ -52,8 +53,8 @@ A newer merge cancels a beta that is still building.
    ```
 
    [release.yml](../.github/workflows/release.yml) then checks that the tag equals the repo's
-   version and is on `main`. It runs CI, builds the DMG, and publishes the release with install
-   steps and notes generated since the previous release.
+   version and is on `main`. It runs CI, builds the DMG and the Windows installer, and publishes
+   the release with install steps and notes generated since the previous release.
 3. Start the next version on `develop`:
 
    ```sh
@@ -100,13 +101,23 @@ certificate. To sign with a different certificate, set the `TANDEM_SIGN_IDENTITY
 [build-macos.yml](../.github/workflows/build-macos.yml) to its name.
 
 The app is not notarized, so the first launch needs **Open Anyway** in System Settings → Privacy &
-Security. Every release explains this. Notarization needs an Apple Developer ID. Once there is
+Security. Every release explains this.
+
+The Windows installer is not signed. Windows privacy settings are not tied to a signature, so
+updates keep the camera and microphone access already given; the cost is a SmartScreen warning
+on download, which the release notes explain. Signing needs a code-signing certificate, which
+`tauri build` uses when `bundle.windows.certificateThumbprint` or a `signCommand` is set. Notarization needs an Apple Developer ID. Once there is
 one, add its certificate and `APPLE_ID`, `APPLE_PASSWORD` and `APPLE_TEAM_ID`; `tauri build`
 notarizes automatically when those are set.
 
 ## What a build contains
 
-One DMG for Apple Silicon (macOS 14+), built on GitHub's `macos-15` runner. It holds `Tandem.app`
-with the capture helper and the `tandem` CLI inside, plus a `.sha256` checksum file. Windows and
-Linux builds will be added to [build-macos.yml](../.github/workflows/build-macos.yml)'s callers when
-their helpers exist (see [PORTING.md](PORTING.md)).
+- One DMG for Apple Silicon (macOS 14+), built on GitHub's `macos-15` runner
+  ([build-macos.yml](../.github/workflows/build-macos.yml)). It holds `Tandem.app` with the capture
+  helper and the `tandem` CLI inside.
+- One NSIS installer for Windows 10 (2004+) on x64, built on `windows-latest` with the MSVC
+  toolchain ([build-windows.yml](../.github/workflows/build-windows.yml)). It installs per user into
+  `%LOCALAPPDATA%\Tandem`, with `tandem-capture.exe` and `tandem-cli.exe` beside the app.
+
+Each comes with a `.sha256` checksum file. A Linux build will be added to the callers of these
+workflows when its helper exists (see [PORTING.md](PORTING.md)).
