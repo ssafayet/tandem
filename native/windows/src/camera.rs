@@ -98,11 +98,18 @@ impl Open {
     }
 }
 
+/// How long the camera stays open after the last snapshot. The setup preview asks several
+/// times a second; opening the camera for each would show a frame every second or so.
+const SNAPSHOT_KEEP: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 pub struct CameraHub {
     open: Mutex<Option<Open>>,
     shared: Mutex<Arc<Shared>>,
     next_id: AtomicU64,
+    /// When the snapshot user lets the camera go; `Some` while it holds it. Locked before
+    /// `open`, never after.
+    snapshot_until: Mutex<Option<Instant>>,
 }
 
 impl CameraHub {
@@ -194,12 +201,13 @@ impl CameraHub {
         shared.on_lost.lock().unwrap().retain(|(i, _)| *i != id);
     }
 
-    /// A JPEG still of the camera, for the device picker.
-    pub fn snapshot(&self, p: &CameraSnapshotParams) -> Result<ThumbnailResult> {
-        self.acquire(&p.device_id, "snapshot", 720, 30)?;
-        let result = (|| {
+    /// A JPEG still of the camera, for the device picker and the setup preview, which asks
+    /// several times a second. The camera stays open until `SNAPSHOT_KEEP` after the last
+    /// request, so only the first one waits for it to start.
+    pub fn snapshot(self: &Arc<Self>, p: &CameraSnapshotParams) -> Result<ThumbnailResult> {
+        let start = self.seq();
+        if self.hold_for_snapshot(&p.device_id)? {
             // Skip the first frames: auto exposure needs a moment after the camera starts.
-            let start = self.seq();
             let deadline = Instant::now() + Duration::from_secs(4);
             let mut first: Option<Instant> = None;
             loop {
@@ -217,16 +225,52 @@ impl CameraHub {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            let f = self.latest().ok_or_else(|| err("noFrames", "The camera sent no picture."))?;
-            let (w, h) = fit_within(f.frame.width, f.frame.height, p.max_size.max(16));
-            let small = image::scale(tandem_media::Frame::as_ref(&f.frame), w, h);
-            let path = Path::new(&p.path);
-            util::ensure_parent(path).ctx("writeFailed", "save camera snapshot")?;
-            image::write_jpeg(path, small.as_ref(), 85).ctx("writeFailed", "save camera snapshot")?;
-            Ok(ThumbnailResult { path: p.path.clone(), width: w, height: h })
-        })();
-        self.release("snapshot");
-        result
+        } else {
+            // Already running; a request right after a failed start may still be waiting.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while self.latest().is_none() {
+                if Instant::now() > deadline {
+                    return Err(err_action("noFrames", "The camera sent no picture.", "chooseSource"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let f = self.latest().ok_or_else(|| err("noFrames", "The camera sent no picture."))?;
+        let (w, h) = fit_within(f.frame.width, f.frame.height, p.max_size.max(16));
+        let small = image::scale(tandem_media::Frame::as_ref(&f.frame), w, h);
+        let path = Path::new(&p.path);
+        util::ensure_parent(path).ctx("writeFailed", "save camera snapshot")?;
+        image::write_jpeg(path, small.as_ref(), 85).ctx("writeFailed", "save camera snapshot")?;
+        Ok(ThumbnailResult { path: p.path.clone(), width: w, height: h })
+    }
+
+    /// Keep `device_id` open for snapshots until `SNAPSHOT_KEEP` from now. Returns whether
+    /// the snapshot user had to open (or join) it just now.
+    fn hold_for_snapshot(self: &Arc<Self>, device_id: &str) -> Result<bool> {
+        let mut until = self.snapshot_until.lock().unwrap();
+        let held = until.is_some() && {
+            let open = self.open.lock().unwrap();
+            open.as_ref().is_some_and(|o| o.device_id == device_id && o.alive() && o.users.contains("snapshot"))
+        };
+        if !held {
+            self.acquire(device_id, "snapshot", 720, 30)?;
+        }
+        let reaper_needed = until.is_none();
+        *until = Some(Instant::now() + SNAPSHOT_KEEP);
+        if reaper_needed {
+            let hub = Arc::clone(self);
+            util::spawn("camera-snapshot", move || loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let mut until = hub.snapshot_until.lock().unwrap();
+                if until.is_none_or(|t| Instant::now() >= t) {
+                    *until = None;
+                    // Still under the lock, so a request arriving now opens it again.
+                    hub.release("snapshot");
+                    return;
+                }
+            });
+        }
+        Ok(!held)
     }
 }
 
