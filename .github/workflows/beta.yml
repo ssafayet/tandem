@@ -43,8 +43,14 @@ jobs:
       version: ${{ needs.version.outputs.version }}
     secrets: inherit
 
+  build-windows:
+    needs: [version, ci]
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   publish:
-    needs: [version, build]
+    needs: [version, build, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,6 +61,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
         with: { name: macos-dmg, path: out }
+      - uses: actions/download-artifact@v5
+        with: { name: windows-installer, path: out }
       - name: Publish pre-release v${{ needs.version.outputs.version }}
         run: |
           {

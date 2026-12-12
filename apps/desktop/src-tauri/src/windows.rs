@@ -1,10 +1,11 @@
-//! Window management. Every Tandem window belongs to the app process, which the helper
-//! excludes from capture, so none of them can appear in a recording.
+//! Window management. No Tandem window may appear in a recording: on macOS the helper
+//! excludes the app's process from capture; on Windows each window asks to be left out
+//! (`hidden_from_capture`, checked by `check_excluded`).
 
 use std::path::Path;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,8 +68,14 @@ fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
     }
 }
 
+/// Elsewhere the main window keeps its system frame, where the counterpart of full screen is
+/// maximized: a window left maximized would stay so with its maximize button gone.
 #[cfg(not(target_os = "macos"))]
-fn fullscreen_capable(_w: &WebviewWindow, _allowed: bool) {}
+fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
+    if !allowed && w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    }
+}
 
 pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -80,7 +87,7 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
     if let Some(existing) = app.get_webview_window(label) {
         return Some(existing);
     }
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#/{route}").into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#/{route}").into()))
         .title("Tandem")
         .inner_size(w, h)
         .resizable(false)
@@ -90,11 +97,52 @@ fn overlay(app: &AppHandle, label: &str, route: &str, w: f64, h: f64) -> Option<
         .always_on_top(true)
         .visible_on_all_workspaces(true)
         .skip_taskbar(true)
-        .visible(false)
+        .visible(false);
+    hidden_from_capture(builder)
         .build()
         .map_err(|e| eprintln!("[tandem] cannot open {label}: {e}"))
         .ok()
+        .inspect(check_excluded)
 }
+
+/// Windows: keep the window out of every screen capture, ours included
+/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+). It must be asked for while the window is
+/// created: once WebView2 is attached, `SetWindowDisplayAffinity` fails (and turns a
+/// transparent window white), so it cannot be added afterwards. The main window gets the
+/// same through `tauri.windows.conf.json`. Elsewhere the helper handles exclusion.
+fn hidden_from_capture<'a, R: Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
+    if cfg!(windows) {
+        b.content_protected(true)
+    } else {
+        b
+    }
+}
+
+/// Windows: log, to `tandem.log`, a window that is not excluded from capture after all,
+/// for example on Windows 10 before version 2004, which lacks `WDA_EXCLUDEFROMCAPTURE`.
+#[cfg(windows)]
+pub fn check_excluded(w: &WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    let Ok(h) = w.hwnd() else { return };
+    let mut affinity = 0u32;
+    // SAFETY: a live top-level window handle owned by this process.
+    let read = unsafe { GetWindowDisplayAffinity(HWND(h.0), &mut affinity) };
+    if read.is_err() || affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+        let msg = format!("window '{}' is not excluded from capture (affinity {affinity:#x}); it may appear in recordings", w.label());
+        eprintln!("[tandem] {msg}");
+        if let Ok(dir) = w.app_handle().path().app_log_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("tandem.log")) {
+                use std::io::Write;
+                let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn check_excluded(_w: &WebviewWindow) {}
 
 pub fn show_countdown(app: &AppHandle) {
     let app2 = app.clone();
@@ -190,7 +238,7 @@ pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
         if app2.get_webview_window("ink").is_some() {
             return;
         }
-        let built = WebviewWindowBuilder::new(&app2, "ink", WebviewUrl::App("index.html#/ink".into()))
+        let builder = WebviewWindowBuilder::new(&app2, "ink", WebviewUrl::App("index.html#/ink".into()))
             .title("Tandem drawing")
             .position(x, y)
             .inner_size(w, h)
@@ -202,12 +250,14 @@ pub fn show_ink(app: &AppHandle, x: f64, y: f64, w: f64, h: f64) {
             .visible_on_all_workspaces(true)
             .skip_taskbar(true)
             .focused(false)
-            .visible(false)
-            .build();
-        match built {
+            .visible(false);
+        match hidden_from_capture(builder).build() {
             Ok(win) => {
+                check_excluded(&win);
+                // Click-through from the start. On Windows this also makes the window layered,
+                // which it then stays (see `set_click_through`).
                 let _ = win.set_ignore_cursor_events(true);
-                let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                place_over_display(&win, x, y, w, h);
                 let _ = win.show();
             }
             Err(e) => eprintln!("[tandem] cannot open the drawing layer: {e}"),
@@ -222,15 +272,51 @@ pub fn set_ink_interactive(app: &AppHandle, on: bool) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = app2.get_webview_window("ink") {
-            let _ = w.set_ignore_cursor_events(!on);
+            set_click_through(&w, !on);
             if on {
                 focus::remember_frontmost();
                 let _ = w.set_focus();
+                // Focusing can make tao rewrite the window's styles from its own flags.
+                set_click_through(&w, false);
             } else {
                 focus::restore_frontmost();
             }
         }
     });
+}
+
+/// Windows: toggle only `WS_EX_TRANSPARENT` and keep `WS_EX_LAYERED`, as Electron's
+/// `setIgnoreMouseEvents` does for transparent windows. tao's `set_ignore_cursor_events`
+/// adds and removes both, and a WebView2 window that leaves the layered state and comes back
+/// stays opaque white.
+#[cfg(windows)]
+fn set_click_through(w: &WebviewWindow, on: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let Ok(h) = w.hwnd() else { return };
+    let hwnd = HWND(h.0);
+    // SAFETY: a live top-level window handle owned by this process, on the main thread.
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut new = old | WS_EX_LAYERED.0;
+        if on {
+            new |= WS_EX_TRANSPARENT.0;
+        } else {
+            new &= !WS_EX_TRANSPARENT.0;
+        }
+        if new != old {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new as isize);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_click_through(w: &WebviewWindow, on: bool) {
+    let _ = w.set_ignore_cursor_events(on);
 }
 
 #[cfg(target_os = "macos")]
@@ -275,10 +361,65 @@ mod focus {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod focus {
+    use std::sync::Mutex;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+
+    static PREVIOUS: Mutex<Option<isize>> = Mutex::new(None);
+
+    pub fn remember_frontmost() {
+        // SAFETY: plain queries of the foreground window.
+        let h = unsafe { GetForegroundWindow() };
+        if !h.is_invalid() {
+            *PREVIOUS.lock().unwrap() = Some(h.0 as isize);
+        }
+    }
+
+    pub fn restore_frontmost() {
+        let Some(h) = PREVIOUS.lock().unwrap().take() else { return };
+        // SAFETY: the window may be gone; SetForegroundWindow then just fails. We hold the
+        // foreground (the drawing layer had focus), so Windows lets us hand it back.
+        unsafe {
+            let _ = SetForegroundWindow(HWND(h as *mut _));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod focus {
     pub fn remember_frontmost() {}
     pub fn restore_frontmost() {}
+}
+
+/// Cover a display given in desktop points. macOS uses one point space for every display.
+/// On Windows each display has its own scale, and the helper reports a display's origin as
+/// its physical origin divided by that scale; find that monitor and use its physical frame.
+#[cfg(not(windows))]
+fn place_over_display(win: &WebviewWindow, x: f64, y: f64, _w: f64, _h: f64) {
+    let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+}
+
+#[cfg(windows)]
+fn place_over_display(win: &WebviewWindow, x: f64, y: f64, w: f64, h: f64) {
+    let monitors = win.available_monitors().unwrap_or_default();
+    let found = monitors.iter().find(|m| {
+        let s = m.scale_factor();
+        let p = m.position();
+        (p.x as f64 / s - x).abs() < 2.0 && (p.y as f64 / s - y).abs() < 2.0
+    });
+    match found {
+        Some(m) => {
+            let _ = win.set_position(*m.position());
+            let _ = win.set_size(*m.size());
+        }
+        None => {
+            let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+            let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        }
+    }
 }
 
 /// Top-left of the ink window in desktop points, as the system actually placed it.
@@ -345,7 +486,7 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
         if app2.get_webview_window("prompter").is_some() {
             return;
         }
-        let built = WebviewWindowBuilder::new(&app2, "prompter", WebviewUrl::App("index.html#/prompter".into()))
+        let builder = WebviewWindowBuilder::new(&app2, "prompter", WebviewUrl::App("index.html#/prompter".into()))
             .title("Tandem script")
             .inner_size(PROMPTER_MAX_W, prompter_height(font))
             .resizable(false)
@@ -359,18 +500,17 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
             // The first click drags or resizes even while another app is in front, instead of
             // only bringing Tandem forward.
             .accept_first_mouse(true)
-            .visible(false)
-            .build();
-        let win = match built {
+            .visible(false);
+        let win = match hidden_from_capture(builder).build() {
             Ok(w) => w,
             Err(e) => return eprintln!("[tandem] cannot open the prompter: {e}"),
         };
+        check_excluded(&win);
         let saved = saved
             .map(|f| crate::session::PointRect { w: f.w.max(PROMPTER_MIN_W), h: f.h.max(prompter_min_h(font)), ..f })
             .filter(|f| reachable(&win, f));
         if let Some(f) = saved {
-            let _ = win.set_size(tauri::LogicalSize::new(f.w, f.h));
-            let _ = win.set_position(tauri::LogicalPosition::new(f.x, f.y));
+            place_frame(&win, f);
         } else {
             let area = display.or_else(|| {
                 let m = win.primary_monitor().ok()??;
@@ -380,12 +520,47 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
             });
             if let Some(d) = area {
                 let w = PROMPTER_MAX_W.min(d.w - 80.0).max(PROMPTER_MIN_W);
-                let _ = win.set_size(tauri::LogicalSize::new(w, prompter_height(font)));
-                let _ = win.set_position(tauri::LogicalPosition::new(d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER));
+                let (x, y) = (d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER);
+                place_frame(&win, crate::session::PointRect { x, y, w, h: prompter_height(font) });
             }
         }
         let _ = win.show();
     });
+}
+
+/// Put a window at a frame in desktop points.
+#[cfg(not(windows))]
+fn place_frame(win: &WebviewWindow, f: crate::session::PointRect) {
+    let _ = win.set_size(tauri::LogicalSize::new(f.w, f.h));
+    let _ = win.set_position(tauri::LogicalPosition::new(f.x, f.y));
+}
+
+/// Windows: a point is a physical pixel divided by the scale of the display it is on (see
+/// `place_over_display`), but a logical position converts at the scale of the display the
+/// window is on now, which differs when the frame is on another display. Convert at the
+/// scale of the display under the frame's centre instead.
+#[cfg(windows)]
+fn place_frame(win: &WebviewWindow, f: crate::session::PointRect) {
+    let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+    let scale = win
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .find(|m| {
+            let s = m.scale_factor();
+            let (p, sz) = (m.position(), m.size());
+            let (x, y) = (p.x as f64 / s, p.y as f64 / s);
+            (x..x + sz.width as f64 / s).contains(&cx) && (y..y + sz.height as f64 / s).contains(&cy)
+        })
+        .map(|m| m.scale_factor())
+        .unwrap_or_else(|| win.scale_factor().unwrap_or(1.0));
+    let pos = tauri::PhysicalPosition::new((f.x * scale).round() as i32, (f.y * scale).round() as i32);
+    let size = tauri::PhysicalSize::new((f.w * scale).round() as u32, (f.h * scale).round() as u32);
+    // Arriving on a display at another scale resizes the window, so size it once it is there,
+    // then place it again in case the resize moved it.
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
 }
 
 /// Move and resize the prompter in one step, as its resize handles ask: a handle on the left

@@ -1,13 +1,38 @@
 #!/usr/bin/env bash
 # Build the platform capture helper and the `tandem` command line, and place them where Tauri
 # expects sidecar binaries.
-# Usage: scripts/build-helper.sh [debug|release]
+# Usage: scripts/build-helper.sh [debug|release] [target-triple]
+#   With no triple, builds for this machine. A Windows triple (e.g. x86_64-pc-windows-gnu)
+#   builds the Windows helper, also from macOS or Linux (needs mingw-w64 for -gnu).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 config="${1:-release}"
-triple="$(rustc -vV | sed -n 's/^host: //p')"
+triple="${2:-$(rustc -vV | sed -n 's/^host: //p')}"
 out="$root/apps/desktop/src-tauri/binaries"
 mkdir -p "$out"
+cargo_profile=$([ "$config" = release ] && echo --release || true)
+
+# mingw's dlltool cannot handle spaces in paths, so Windows cross builds use a build
+# folder without any when the checkout has one.
+windows_target_dir() {
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then echo "$CARGO_TARGET_DIR"
+  elif [[ "$root" == *" "* ]]; then echo "$HOME/.cache/tandem/target"
+  else echo "$root/target"; fi
+}
+
+case "$triple" in
+  *-windows-*)
+    target_dir="$(windows_target_dir)"
+    CARGO_TARGET_DIR="$target_dir" cargo build --manifest-path "$root/Cargo.toml" -p tandem-capture-windows $cargo_profile --target "$triple"
+    cp "$target_dir/$triple/$config/tandem-capture.exe" "$out/tandem-capture-$triple.exe"
+    echo "helper → $out/tandem-capture-$triple.exe"
+
+    CARGO_TARGET_DIR="$target_dir" cargo build --manifest-path "$root/Cargo.toml" -p tandem-control --bin tandem $cargo_profile --target "$triple"
+    cp "$target_dir/$triple/$config/tandem.exe" "$out/tandem-cli-$triple.exe"
+    echo "cli    → $out/tandem-cli-$triple.exe"
+    exit 0
+    ;;
+esac
 
 case "$(uname -s)" in
   Darwin)
@@ -38,8 +63,6 @@ echo "helper → $out/tandem-capture-$triple"
 
 # The command line ships inside the app as `tandem-cli` (not `tandem`: on a case-insensitive
 # disk that would collide with the app's own `Tandem` executable). Tauri signs it when bundling.
-cargo_profile=$([ "$config" = release ] && echo --release || true)
 cargo build --manifest-path "$root/Cargo.toml" -p tandem-control --bin tandem $cargo_profile
-ext=""; case "$triple" in *windows*) ext=".exe";; esac
-cp "$root/target/$config/tandem$ext" "$out/tandem-cli-$triple$ext"
-echo "cli    → $out/tandem-cli-$triple$ext"
+cp "${CARGO_TARGET_DIR:-$root/target}/$config/tandem" "$out/tandem-cli-$triple"
+echo "cli    → $out/tandem-cli-$triple"

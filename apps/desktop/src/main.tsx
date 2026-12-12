@@ -7,6 +7,8 @@ import mark from "./assets/mark.svg";
 import "./styles.css";
 import { api, events } from "./lib/api";
 import { useApp } from "./lib/store";
+import { isMac } from "./lib/format";
+import { usable } from "./lib/permissions";
 import { Onboarding } from "./views/Onboarding";
 import { Recorder } from "./views/Recorder";
 import { Review } from "./views/Review";
@@ -15,6 +17,9 @@ import { SettingsPanel } from "./views/SettingsPanel";
 import { Countdown, Toolbar } from "./views/Overlays";
 import { InkOverlay } from "./views/InkOverlay";
 import { Prompter } from "./views/Prompter";
+
+// macOS windows draw their content under the title bar; elsewhere the system frame stays.
+document.documentElement.dataset.platform = isMac ? "mac" : "other";
 
 type Route = { name: "onboarding" } | { name: "recorder" } | { name: "library" } | { name: "review"; dir: string };
 
@@ -55,7 +60,7 @@ function MainApp() {
   // First route once settings and permissions are known.
   useEffect(() => {
     if (route || !settings || (!permissions && !bootError)) return;
-    const screenMissing = settings.mode !== "cameraOnly" && permissions?.screen !== "granted";
+    const screenMissing = settings.mode !== "cameraOnly" && !usable(permissions?.screen);
     setRoute(!settings.onboardingComplete || screenMissing ? { name: "onboarding" } : { name: "recorder" });
   }, [route, settings, permissions, bootError]);
 

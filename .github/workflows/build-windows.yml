@@ -1,0 +1,52 @@
+name: Build Windows
+# Builds the Tandem installer (NSIS, per user, unsigned) for one version and uploads it as the
+# artifact `windows-installer`. Called by beta.yml and release.yml; it publishes nothing itself.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to stamp into the build, e.g. 0.2.0 or 0.2.0-beta.14
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      TRIPLE: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+
+      - name: Stamp version ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION"
+
+      - name: Capture helper, CLI and installer
+        run: scripts/build-windows.sh "$TRIPLE"
+
+      - name: Collect and check the installer
+        run: |
+          name="Tandem-$VERSION-windows-x64-setup.exe"
+          mkdir -p out
+          cp target/$TRIPLE/release/bundle/nsis/*-setup.exe "out/$name"   # the Cargo workspace's target
+          (cd out && sha256sum "$name" > "$name.sha256" && cat "$name.sha256")
+          echo "CLI: $(target/$TRIPLE/release/tandem.exe --version)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

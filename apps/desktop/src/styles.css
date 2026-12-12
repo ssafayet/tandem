@@ -81,6 +81,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: 
 }
 .titlebar .title { font-weight: 620; font-size: 13px; display: flex; align-items: center; gap: 8px; flex: 1; }
 .titlebar button { -webkit-app-region: no-drag; }
+:root[data-platform="other"] .titlebar { padding-left: 16px; -webkit-app-region: no-drag; height: 40px; }
 .content { flex: 1; overflow: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
 /* When the panel is taller than the window it scrolls; nothing in it is squeezed to fit. */
 .content > * { flex-shrink: 0; }

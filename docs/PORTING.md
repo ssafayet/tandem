@@ -15,7 +15,7 @@ is shared and already tested.
 ┌──────────────────────────────┴────────────────────────────────┐
 │ native/<platform>/  — the only platform-specific code          │
 │ macOS: Swift, ScreenCaptureKit + AVFoundation   (done)         │
-│ Windows: Windows.Graphics.Capture + Media Foundation (planned) │
+│ Windows: Windows.Graphics.Capture + MF + WASAPI (new, untested)│
 │ Linux: PipeWire + xdg-desktop-portal + GStreamer (planned)     │
 └───────────────────────────────────────────────────────────────┘
 ```
@@ -49,7 +49,7 @@ follow `docs/PROTOCOL.md`. In short:
 
 - [ ] `native/<platform>/` builds a single executable named `tandem-capture[.exe]`.
 - [ ] `scripts/build-helper.sh` gets a case for the platform and copies the binary to
-      `apps/desktop/src-tauri/binaries/tandem-capture-<target-triple>`.
+      `apps/desktop/src-tauri/binaries/tandem-capture-<target-triple>[.exe]`.
 - [ ] `cargo run -p tandem-conformance -- <helper>` passes (read-only checks).
 - [ ] `cargo run -p tandem-conformance -- <helper> --record 12 --export` passes on real hardware.
 - [ ] The spec's verification scenarios (`Local-Screen-Camera-Recorder-Spec-v1.md` §10) are run and
@@ -64,7 +64,28 @@ find you need one, extend the protocol (bump `PROTOCOL_VERSION` for breaking cha
 
 ## Platform notes
 
-**Windows**: `GraphicsCaptureItem` + `Direct3D11CaptureFramePool` for screen;
+**Windows** (`native/windows`, Rust): implemented, not yet run through the hardware checklist above.
+Muxing, compositing, colour conversion and audio framing come from `crates/tandem-media`, so the
+helper only captures, encodes and decodes. Choices made:
+
+- Encoding uses Media Foundation transforms directly (hardware H.264 when a short trial encode
+  works, else the Microsoft software encoder; `TANDEM_SOFTWARE_ENCODER=1` forces software). Frames
+  are converted to NV12 on the CPU and keyframes are forced every 2 s of media time.
+- The app's own windows call `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`; the camera bubble
+  (a layered Win32 window in the helper) does the same.
+- Displays and windows are reported in points: physical pixels divided by their monitor's scale.
+  The app finds the monitor under the drawing layer or the teleprompter by that rule and places
+  them in physical pixels.
+- The command line ships as `tandem-cli.exe` beside `tandem-desktop.exe`, which it starts when the
+  app is not running; `docs/CLI.md` shows how to put it on `PATH`.
+- System audio is WASAPI loopback of the default output, with a silent render stream so loopback
+  keeps delivering while nothing plays.
+- The helper logs to `%LOCALAPPDATA%\app.tandem.recorder\logs\helper.log`.
+- Windows "N" editions need the Media Feature Pack (Media Foundation).
+- Cross builds from macOS/Linux use `x86_64-pc-windows-gnu`; mingw's `dlltool` cannot handle
+  spaces in paths, so `scripts/build-helper.sh` then builds in `~/.cache/tandem/target`.
+
+Original notes: `GraphicsCaptureItem` + `Direct3D11CaptureFramePool` for screen;
 `IsBorderRequired = false` (Win 11) and `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on our
 windows for exclusion; Media Foundation `IMFSinkWriter` with fragmented MP4 for segments; WASAPI
 loopback for system audio; camera via Media Foundation. Camera may be exclusive per process — the

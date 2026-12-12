@@ -3,6 +3,7 @@ import { AlertTriangle, AppWindow, Camera, ChevronRight, Mic, Monitor, Volume2 }
 import { api, errorMessage, events } from "../lib/api";
 import { useApp } from "../lib/store";
 import { prettyShortcut } from "../lib/format";
+import { usable } from "../lib/permissions";
 import { applyChoice, choiceOf, LayoutPicker, Meter, Segmented, Switch } from "../components/controls";
 import { SourcePicker, Thumb } from "./SourcePicker";
 import { CompositionPreview } from "../components/CompositionPreview";
@@ -27,9 +28,9 @@ export function Recorder() {
   const mode = settings?.mode ?? "screenAndCamera";
   const useCamera = mode !== "screenOnly";
   const useScreen = mode !== "cameraOnly";
-  const camOk = permissions?.camera === "granted";
-  const micOk = permissions?.microphone === "granted";
-  const screenOk = permissions?.screen === "granted";
+  const camOk = usable(permissions?.camera);
+  const micOk = usable(permissions?.microphone);
+  const screenOk = usable(permissions?.screen);
   const comp = settings?.composition;
 
   // Live camera bubble while setting up (bubble layout only), so placement is WYSIWYG.

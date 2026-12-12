@@ -50,6 +50,10 @@ pub fn run() {
             let _ = scope.allow_directory(state.settings().recordings_dir(), true);
             let _ = scope.allow_directory(&state.cache_dir, true);
 
+            if let Some(main) = app.get_webview_window("main") {
+                windows::check_excluded(&main);
+            }
+
             // The `tandem` command line reaches the app through this (see control.rs).
             if let Err(e) = control::start(state.clone()) {
                 eprintln!("[tandem] control server failed to start: {e}");

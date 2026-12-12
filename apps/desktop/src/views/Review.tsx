@@ -3,7 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Check, Copy, Download, FolderOpen, Highlighter, Pause, Pen, Play, Undo2 } from "lucide-react";
 import { api, errorMessage, events, fileUrl } from "../lib/api";
 import { cameraRectAt, drawFrame } from "../lib/render";
-import { formatDuration, formatPrecise } from "../lib/format";
+import { fileManager, formatDuration, formatPrecise, isMac } from "../lib/format";
 import { applyChoice, choiceOf, LayoutPicker, Segmented, Switch } from "../components/controls";
 import type { ProjectDetail } from "../bindings/ProjectDetail";
 import type { Edits } from "../bindings/Edits";
@@ -294,7 +294,7 @@ export function Review({ dir }: { dir: string }) {
           onBlur={() => title.trim() && title !== detail.manifest.title && api.renameProject(dir, title).catch((e) => setError(errorMessage(e)))}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
-        <button className="btn ghost" onClick={() => api.revealPath(dir)} title="Show project in Finder"><FolderOpen size={15} /> Reveal</button>
+        <button className="btn ghost" onClick={() => api.revealPath(dir)} title={`Show project in ${fileManager}`}><FolderOpen size={15} /> Reveal</button>
         <button className="btn" onClick={() => doExport(true)} disabled={!!exp && !exp.done}>Export as…</button>
         <button className="btn primary" onClick={() => doExport(false)} disabled={!!exp && !exp.done}><Download size={15} /> Export MP4</button>
       </div>
@@ -327,7 +327,7 @@ export function Review({ dir }: { dir: string }) {
               {markers.map((m) => <div key={m} className="marker" style={{ left: pct(m) }} title="Layout change" />)}
               <div className="playhead" style={{ left: pct(t) }} />
             </div>
-            <button className="btn icon ghost" onClick={undo} disabled={!history.length} title="Undo (⌘Z)" aria-label="Undo"><Undo2 size={16} /></button>
+            <button className="btn icon ghost" onClick={undo} disabled={!history.length} title={isMac ? "Undo (⌘Z)" : "Undo (Ctrl+Z)"} aria-label="Undo"><Undo2 size={16} /></button>
           </div>
           {exp && (
             <div className="card pad stack" style={{ gap: 8 }}>
@@ -345,7 +345,7 @@ export function Review({ dir }: { dir: string }) {
                   <button className="btn" onClick={async () => { await navigator.clipboard.writeText(exp.path!); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
                     {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? "Copied" : "Copy path"}
                   </button>
-                  <button className="btn primary" onClick={() => api.revealPath(exp.path!)}>Show in Finder</button>
+                  <button className="btn primary" onClick={() => api.revealPath(exp.path!)}>Show in {fileManager}</button>
                 </div>
               )}
               {exp.done && exp.error && <div className="notice error"><AlertTriangle size={16} /><span>{exp.error}</span></div>}
