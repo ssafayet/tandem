@@ -68,8 +68,14 @@ fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
     }
 }
 
+/// Elsewhere the main window keeps its system frame, where the counterpart of full screen is
+/// maximized: a window left maximized would stay so with its maximize button gone.
 #[cfg(not(target_os = "macos"))]
-fn fullscreen_capable(_w: &WebviewWindow, _allowed: bool) {}
+fn fullscreen_capable(w: &WebviewWindow, allowed: bool) {
+    if !allowed && w.is_maximized().unwrap_or(false) {
+        let _ = w.unmaximize();
+    }
+}
 
 pub fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -480,7 +486,7 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
         if app2.get_webview_window("prompter").is_some() {
             return;
         }
-        let built = WebviewWindowBuilder::new(&app2, "prompter", WebviewUrl::App("index.html#/prompter".into()))
+        let builder = WebviewWindowBuilder::new(&app2, "prompter", WebviewUrl::App("index.html#/prompter".into()))
             .title("Tandem script")
             .inner_size(PROMPTER_MAX_W, prompter_height(font))
             .resizable(false)
@@ -494,18 +500,17 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
             // The first click drags or resizes even while another app is in front, instead of
             // only bringing Tandem forward.
             .accept_first_mouse(true)
-            .visible(false)
-            .build();
-        let win = match built {
+            .visible(false);
+        let win = match hidden_from_capture(builder).build() {
             Ok(w) => w,
             Err(e) => return eprintln!("[tandem] cannot open the prompter: {e}"),
         };
+        check_excluded(&win);
         let saved = saved
             .map(|f| crate::session::PointRect { w: f.w.max(PROMPTER_MIN_W), h: f.h.max(prompter_min_h(font)), ..f })
             .filter(|f| reachable(&win, f));
         if let Some(f) = saved {
-            let _ = win.set_size(tauri::LogicalSize::new(f.w, f.h));
-            let _ = win.set_position(tauri::LogicalPosition::new(f.x, f.y));
+            place_frame(&win, f);
         } else {
             let area = display.or_else(|| {
                 let m = win.primary_monitor().ok()??;
@@ -515,12 +520,47 @@ pub fn show_prompter(app: &AppHandle, display: Option<crate::session::PointRect>
             });
             if let Some(d) = area {
                 let w = PROMPTER_MAX_W.min(d.w - 80.0).max(PROMPTER_MIN_W);
-                let _ = win.set_size(tauri::LogicalSize::new(w, prompter_height(font)));
-                let _ = win.set_position(tauri::LogicalPosition::new(d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER));
+                let (x, y) = (d.x + (d.w - w) / 2.0, d.y + PROMPTER_TOP - PROMPTER_GUTTER);
+                place_frame(&win, crate::session::PointRect { x, y, w, h: prompter_height(font) });
             }
         }
         let _ = win.show();
     });
+}
+
+/// Put a window at a frame in desktop points.
+#[cfg(not(windows))]
+fn place_frame(win: &WebviewWindow, f: crate::session::PointRect) {
+    let _ = win.set_size(tauri::LogicalSize::new(f.w, f.h));
+    let _ = win.set_position(tauri::LogicalPosition::new(f.x, f.y));
+}
+
+/// Windows: a point is a physical pixel divided by the scale of the display it is on (see
+/// `place_over_display`), but a logical position converts at the scale of the display the
+/// window is on now, which differs when the frame is on another display. Convert at the
+/// scale of the display under the frame's centre instead.
+#[cfg(windows)]
+fn place_frame(win: &WebviewWindow, f: crate::session::PointRect) {
+    let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+    let scale = win
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .find(|m| {
+            let s = m.scale_factor();
+            let (p, sz) = (m.position(), m.size());
+            let (x, y) = (p.x as f64 / s, p.y as f64 / s);
+            (x..x + sz.width as f64 / s).contains(&cx) && (y..y + sz.height as f64 / s).contains(&cy)
+        })
+        .map(|m| m.scale_factor())
+        .unwrap_or_else(|| win.scale_factor().unwrap_or(1.0));
+    let pos = tauri::PhysicalPosition::new((f.x * scale).round() as i32, (f.y * scale).round() as i32);
+    let size = tauri::PhysicalSize::new((f.w * scale).round() as u32, (f.h * scale).round() as u32);
+    // Arriving on a display at another scale resizes the window, so size it once it is there,
+    // then place it again in case the resize moved it.
+    let _ = win.set_position(pos);
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
 }
 
 /// Move and resize the prompter in one step, as its resize handles ask: a handle on the left
