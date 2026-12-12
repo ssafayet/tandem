@@ -8,7 +8,9 @@ publish = false
 
 [lib]
 name = "tandem_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: the staticlib and cdylib a mobile build needs are never used, and on
+# windows-gnu the cdylib has more exports than a DLL can hold.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
