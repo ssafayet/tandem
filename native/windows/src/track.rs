@@ -249,7 +249,7 @@ fn letterbox(frame: &Frame, w: u32, h: u32) -> Frame {
     let (fw, fh) = (((frame.width as f64 * s).round() as u32).clamp(1, w), ((frame.height as f64 * s).round() as u32).clamp(1, h));
     let scaled = image::scale(frame.as_ref(), fw, fh);
     let mut out = Frame { data: vec![0u8; (w * h * 4) as usize], width: w, height: h };
-    for px in out.data.chunks_exact_mut(4) {
+    for px in out.data.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     let (ox, oy) = ((w - fw) / 2, (h - fh) / 2);

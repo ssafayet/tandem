@@ -44,11 +44,11 @@ pub fn bgra_to_nv12(src: FrameRef, y: &mut [u8], uv: &mut [u8]) {
         let (y0, y1) = y01.split_at_mut(w);
         let uv_row = &mut uv[row * w..][..w];
         for ((((p0, p1), y0), y1), uv) in s0
-            .chunks_exact(8)
-            .zip(s1.chunks_exact(8))
-            .zip(y0.chunks_exact_mut(2))
-            .zip(y1.chunks_exact_mut(2))
-            .zip(uv_row.chunks_exact_mut(2))
+            .as_chunks::<8>().0.iter()
+            .zip(s1.as_chunks::<8>().0.iter())
+            .zip(y0.as_chunks_mut::<2>().0.iter_mut())
+            .zip(y1.as_chunks_mut::<2>().0.iter_mut())
+            .zip(uv_row.as_chunks_mut::<2>().0.iter_mut())
         {
             let px = |s: &[u8], i: usize| (s[i] as i32, s[i + 1] as i32, s[i + 2] as i32);
             let (b0, g0, r0) = px(p0, 0);
@@ -94,7 +94,7 @@ pub fn nv12_to_bgra(y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usize, widt
         let yr = &y[row * y_stride..][..w];
         let uvr = &uv[(row / 2) * uv_stride..][..cw * 2];
         let o = &mut out[row * w * 4..][..w * 4];
-        for ((ys, c), o) in yr.chunks_exact(2).zip(uvr.chunks_exact(2)).zip(o.chunks_exact_mut(8)) {
+        for ((ys, c), o) in yr.as_chunks::<2>().0.iter().zip(uvr.as_chunks::<2>().0.iter()).zip(o.as_chunks_mut::<8>().0.iter_mut()) {
             let k = chroma(c[0], c[1]);
             put(&mut o[..4], ys[0], k);
             put(&mut o[4..], ys[1], k);
@@ -113,7 +113,7 @@ pub fn yuy2_to_bgra(src: &[u8], stride: usize, width: u32, height: u32, out: &mu
     for row in 0..h {
         let s = &src[row * stride..][..pairs * 4];
         let o = &mut out[row * w * 4..][..w * 4];
-        for (q, o) in s.chunks_exact(4).zip(o.chunks_exact_mut(8)) {
+        for (q, o) in s.as_chunks::<4>().0.iter().zip(o.as_chunks_mut::<8>().0.iter_mut()) {
             let k = chroma(q[1], q[3]);
             put(&mut o[..4], q[0], k);
             put(&mut o[4..], q[2], k);
@@ -176,7 +176,7 @@ mod tests {
         let (y, uv) = to_nv12(&data, 4, 4);
         let mut out = vec![0; 64];
         nv12_to_bgra(&y, 4, &uv, 4, 4, 4, &mut out);
-        out.chunks_exact(4).map(|o| (0..3).map(|c| (o[c] as i32 - px[c] as i32).abs()).max().unwrap()).max().unwrap()
+        out.as_chunks::<4>().0.iter().map(|o| (0..3).map(|c| (o[c] as i32 - px[c] as i32).abs()).max().unwrap()).max().unwrap()
     }
 
     #[test]
@@ -214,7 +214,7 @@ mod tests {
         nv12_to_bgra(&y, 4, &uv, 4, w, h, &mut a);
         nv12_to_bgra(&yp, 8, &uvp, 6, w, h, &mut b);
         assert_eq!(a, b);
-        assert!(a.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(a.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     /// `cargo test -p tandem-media --release -- --ignored --nocapture bench_`

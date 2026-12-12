@@ -473,7 +473,7 @@ impl Reader {
                     let dst = &mut out[y as usize * row..(y as usize + 1) * row];
                     dst.copy_from_slice(src);
                     // RGB32's fourth byte is padding, often zero: make it opaque.
-                    for px in dst.chunks_exact_mut(4) {
+                    for px in dst.as_chunks_mut::<4>().0 {
                         px[3] = 255;
                     }
                 }

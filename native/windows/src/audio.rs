@@ -317,7 +317,7 @@ unsafe fn convert(format: SampleFormat, data: *const u8, n: usize, out: &mut Vec
         }
         SampleFormat::I24 => {
             let bytes = std::slice::from_raw_parts(data, n * 3);
-            out.extend(bytes.chunks_exact(3).map(|b| {
+            out.extend(bytes.as_chunks::<3>().0.iter().map(|b| {
                 let v = ((b[0] as i32) << 8 | (b[1] as i32) << 16 | (b[2] as i32) << 24) >> 8;
                 v as f32 / 8_388_608.0
             }))

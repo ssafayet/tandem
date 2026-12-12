@@ -46,7 +46,7 @@ impl Compositor {
         // Fill one row, then copy it down (much faster than a per-pixel fill).
         let row = self.width as usize * 4;
         let (first, rest) = self.canvas.data_mut().split_at_mut(row);
-        for px in first.chunks_exact_mut(4) {
+        for px in first.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[b, g, r, 255]);
         }
         for dst in rest.chunks_exact_mut(row) {
@@ -127,7 +127,7 @@ impl Compositor {
             |r, row| {
                 row.write(line);
                 let out = &mut canvas[((y0 + r) * w + x0) * 4..][..bw * 4];
-                for ((&c, o), p) in mask_row(r).iter().zip(out.chunks_exact_mut(4)).zip(line.chunks_exact(4)) {
+                for ((&c, o), p) in mask_row(r).iter().zip(out.as_chunks_mut::<4>().0.iter_mut()).zip(line.as_chunks::<4>().0.iter()) {
                     if c == 0 {
                         continue;
                     }
@@ -287,10 +287,10 @@ mod tests {
         let mut c = Compositor::new(8, 6);
         let out = c.render(&p, 0, None, None);
         assert_eq!(out.len(), 8 * 6 * 4);
-        assert!(out.chunks_exact(4).all(|p| p == BG));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| *p == BG));
         let mut bad = plan(2, 2, vec![]);
         bad.background = "nope".into();
-        assert!(Compositor::new(2, 2).render(&bad, 0, None, None).chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+        assert!(Compositor::new(2, 2).render(&bad, 0, None, None).as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
     }
 
     #[test]
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(px(&out, 40, 9, 5), BG);
         assert_eq!(px(&out, 40, 30, 10), BG);
         assert_eq!(px(&out, 40, 20, 4), BG);
-        assert!(out.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     #[test]
@@ -381,7 +381,7 @@ mod tests {
         let src = FrameRef { data: &data, width: w, height: h, stride };
         let p = plan(8, 4, vec![layer(LayerSource::Screen, NRect::FULL, NRect::FULL)]);
         let out = Compositor::new(8, 4).render(&p, 0, Some(src), None).to_vec();
-        assert!(out.chunks_exact(4).all(|p| close([p[0], p[1], p[2], p[3]], [128, 128, 128, 255], 1)));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| close([p[0], p[1], p[2], p[3]], [128, 128, 128, 255], 1)));
     }
 
     #[test]

@@ -230,6 +230,8 @@ enum Pic {
 }
 
 /// Draws each output frame and encodes it.
+// One per export, so the size of the larger variant does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Painter {
     Cpu {
         compositor: Compositor,
@@ -505,13 +507,13 @@ impl VideoSource {
                 }
             }
             let Some(sample) = sample else { continue };
-            if let Some(f) = self.to_pic(&sample)? {
+            if let Some(f) = self.picture(&sample)? {
                 return Ok(Some((hns_to_nanos(ts), f)));
             }
         }
     }
 
-    fn to_pic(&mut self, sample: &IMFSample) -> Result<Option<Pic>> {
+    fn picture(&mut self, sample: &IMFSample) -> Result<Option<Pic>> {
         let Some(gpu) = self.gpu.clone() else { return Ok(self.to_frame(sample).map(|f| Pic::Cpu(Arc::new(f)))) };
         let (w, h) = self.crop;
         if let Some((tex, index, format, tw, th)) = crate::gpu::sample_texture(sample) {
@@ -548,7 +550,7 @@ impl VideoSource {
                     let src = std::slice::from_raw_parts(scan0.offset(y * pitch), row);
                     let dst = &mut out[y as usize * row..(y as usize + 1) * row];
                     dst.copy_from_slice(src);
-                    for px in dst.chunks_exact_mut(4) {
+                    for px in dst.as_chunks_mut::<4>().0 {
                         px[3] = 255;
                     }
                 }
@@ -654,7 +656,7 @@ impl AudioSource {
         }
         let Some(sample) = sample else { return Ok(()) };
         let bytes = mf::sample_bytes(&sample)?;
-        let floats: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let floats: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let stereo = if self.channels == 2 { floats } else { remix(&floats, self.channels, 2) };
         // Where this chunk lands on the output timeline.
         let at = (hns_to_nanos(ts) + self.shift - self.start) as i128 * RATE as i128 / 1_000_000_000;

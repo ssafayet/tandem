@@ -102,7 +102,7 @@ fn to_rgb(src: FrameRef) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * src.height as usize * 3);
     for y in 0..src.height as usize {
         let row = &src.data[y * src.stride..y * src.stride + w * 4];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             out.extend_from_slice(&[px[2], px[1], px[0]]);
         }
     }
@@ -275,7 +275,7 @@ macro_rules! write_taps {
         const SH: u32 = 2 * WEIGHT_BITS;
         const HALF: u32 = 1 << (SH - 1);
         let (acc, min) = ($row.acc, $row.x.min as usize);
-        for ((&first, w), o) in $row.x.pfirst.iter().zip($row.x.pw.chunks_exact($n)).zip($out.chunks_exact_mut(4)) {
+        for ((&first, w), o) in $row.x.pfirst.iter().zip($row.x.pw.chunks_exact($n)).zip($out.as_chunks_mut::<4>().0.iter_mut()) {
             let a = &acc[first as usize - min..][..$n];
             o[0] = ((HALF $(+ a[$t][0] * w[$t] as u32)+) >> SH) as u8;
             o[1] = ((HALF $(+ a[$t][1] * w[$t] as u32)+) >> SH) as u8;
@@ -301,7 +301,7 @@ impl RowAcc<'_> {
     fn write_any(&self, out: &mut [u8]) {
         const SH: u32 = 2 * WEIGHT_BITS;
         let (min, n) = (self.x.min as usize, self.x.fixed);
-        for ((&first, w), o) in self.x.pfirst.iter().zip(self.x.pw.chunks_exact(n)).zip(out.chunks_exact_mut(4)) {
+        for ((&first, w), o) in self.x.pfirst.iter().zip(self.x.pw.chunks_exact(n)).zip(out.as_chunks_mut::<4>().0.iter_mut()) {
             let mut s = [1u32 << (SH - 1); 4];
             for (a, &w) in self.acc[first as usize - min..][..n].iter().zip(w) {
                 mac(&mut s, a, w as u32);
@@ -343,7 +343,7 @@ impl Resample {
             match n {
                 1 => {
                     let (r0, w0) = (row(0), wt(0));
-                    for (a, p) in acc.iter_mut().zip(r0.chunks_exact(4)) {
+                    for (a, p) in acc.iter_mut().zip(r0.as_chunks::<4>().0.iter()) {
                         a[0] = p[0] as u32 * w0;
                         a[1] = p[1] as u32 * w0;
                         a[2] = p[2] as u32 * w0;
@@ -352,7 +352,7 @@ impl Resample {
                 }
                 2 => {
                     let (r0, r1, w0, w1) = (row(0), row(1), wt(0), wt(1));
-                    for ((a, p), q) in acc.iter_mut().zip(r0.chunks_exact(4)).zip(r1.chunks_exact(4)) {
+                    for ((a, p), q) in acc.iter_mut().zip(r0.as_chunks::<4>().0.iter()).zip(r1.as_chunks::<4>().0.iter()) {
                         a[0] = p[0] as u32 * w0 + q[0] as u32 * w1;
                         a[1] = p[1] as u32 * w0 + q[1] as u32 * w1;
                         a[2] = p[2] as u32 * w0 + q[2] as u32 * w1;
@@ -361,7 +361,7 @@ impl Resample {
                 }
                 _ => {
                     let (r0, r1, r2, w0, w1, w2) = (row(0), row(1), row(2), wt(0), wt(1), wt(2));
-                    for (((a, p), q), u) in acc.iter_mut().zip(r0.chunks_exact(4)).zip(r1.chunks_exact(4)).zip(r2.chunks_exact(4)) {
+                    for (((a, p), q), u) in acc.iter_mut().zip(r0.as_chunks::<4>().0.iter()).zip(r1.as_chunks::<4>().0.iter()).zip(r2.as_chunks::<4>().0.iter()) {
                         a[0] = p[0] as u32 * w0 + q[0] as u32 * w1 + u[0] as u32 * w2;
                         a[1] = p[1] as u32 * w0 + q[1] as u32 * w1 + u[1] as u32 * w2;
                         a[2] = p[2] as u32 * w0 + q[2] as u32 * w1 + u[2] as u32 * w2;
@@ -369,7 +369,7 @@ impl Resample {
                     }
                     for t in 3..n as usize {
                         let (rt, w) = (row(t), wt(t));
-                        for (a, p) in acc.iter_mut().zip(rt.chunks_exact(4)) {
+                        for (a, p) in acc.iter_mut().zip(rt.as_chunks::<4>().0.iter()) {
                             a[0] += p[0] as u32 * w;
                             a[1] += p[1] as u32 * w;
                             a[2] += p[2] as u32 * w;
@@ -414,7 +414,7 @@ mod tests {
         for (w, h) in [(3, 2), (14, 11), (7, 5), (1, 1)] {
             let s = scale(f.as_ref(), w, h);
             assert_eq!((s.width, s.height), (w, h));
-            assert!(s.data.chunks_exact(4).all(|p| p == [10, 20, 30, 255]), "{w}x{h}");
+            assert!(s.data.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 255]), "{w}x{h}");
         }
         let g = Frame { data: (0..4 * 6 * 4).map(|i| (i * 7 % 256) as u8).collect(), width: 6, height: 4 };
         assert_eq!(scale(g.as_ref(), 6, 4).data, g.data);
@@ -429,7 +429,7 @@ mod tests {
         // 2×1 → 4×1 interpolates between the two pixels, clamped at the edges.
         let f = Frame { data: vec![0, 0, 0, 255, 200, 200, 200, 255], width: 2, height: 1 };
         let s = scale(f.as_ref(), 4, 1);
-        let b: Vec<u8> = s.data.chunks_exact(4).map(|p| p[0]).collect();
+        let b: Vec<u8> = s.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         assert_eq!(b, vec![0, 50, 150, 200]);
     }
 
@@ -447,7 +447,7 @@ mod tests {
     fn mirror_flips_rows() {
         let mut f = Frame { data: vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6], width: 3, height: 2 };
         mirror(&mut f);
-        let firsts: Vec<u8> = f.data.chunks_exact(4).map(|p| p[0]).collect();
+        let firsts: Vec<u8> = f.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         assert_eq!(firsts, vec![3, 2, 1, 6, 5, 4]);
     }
 
@@ -474,7 +474,7 @@ mod tests {
         let mut buf = vec![0; reader.output_buffer_size()];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height, info.color_type), (33, 17, png::ColorType::Rgb));
-        for (rgb, bgra) in buf.chunks_exact(3).zip(f.data.chunks_exact(4)) {
+        for (rgb, bgra) in buf.as_chunks::<3>().0.iter().zip(f.data.as_chunks::<4>().0.iter()) {
             assert_eq!(rgb, &[bgra[2], bgra[1], bgra[0]]);
         }
         let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
