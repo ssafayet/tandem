@@ -8,6 +8,9 @@ import type { ThumbnailResult } from "../bindings/ThumbnailResult";
 import type { ScreenSource } from "../bindings/ScreenSource";
 
 const BACKGROUND = "#0f0d17";
+/** Pause between camera stills. The helper keeps the camera open while they are asked for,
+ * so each takes a few milliseconds and this sets the preview to about 15 frames a second. */
+const CAMERA_REFRESH_MS = 66;
 
 function loadImage(url: string): Promise<Drawable> {
   return new Promise((resolve, reject) => {
@@ -97,7 +100,7 @@ export function CompositionPreview(props: {
           /* camera busy or not allowed: keep placeholder */
         }
       }
-      if (live) timer = window.setTimeout(tick, 200);
+      if (live) timer = window.setTimeout(tick, CAMERA_REFRESH_MS);
     };
     void tick();
     return () => {
